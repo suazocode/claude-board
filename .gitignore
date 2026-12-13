@@ -1,0 +1,14 @@
+data/*.db
+data/*.db-*
+data/*.bak
+data/*.bak.tmp
+outbox/
+node_modules/
+.DS_Store
+web/dist/
+release/
+web/.vitest/
+.vitest/
+data/workspaces/
+data/mcp/
+.superpowers/

@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// Stands in for the claude CLI in tests: emits the stream-json shapes the runner parses, records what it was
+// given, and never calls any API. FAKE_CLAUDE_MODE = ok (default) | fail | slow (hangs until killed)
+// | login (fails with "Not logged in" for the first FAKE_CLAUDE_LOGIN_FAILS runs, counted in the file FAKE_CLAUDE_COUNT, then behaves as ok)
+// | nonl (no trailing newline) | tree (starts a 'sleep' grandchild, reports its pid as text, then hangs).
+// A prompt containing `RESULT=<token>` has the token echoed into the streamed text and the result (default and fail modes).
+// A prompt with a line `DRIP` (any mode) prints a dot every 30 ms until killed: output that never ends.
+// Board tools: when argv has --mcp-config and the prompt has a line `DELEGATE <agent>: <task>` (or
+// `WAIT_FOR <description> :: <check>`, or `LINK <kind> :: <ref> [:: <label> [:: <state>]]`), it spawns the MCP server from that config, speaks JSON-RPC to it (initialize,
+// tools/list, tools/call delegate, wait_for or link) and reports the reply. With the line but no --mcp-config, or when
+// tools/list does not offer that tool, it answers "no delegate tool" / "no wait_for tool" / "no link tool". The tools/list answer and
+// the reply are written to `${FAKE_CLAUDE_RECORD}.mcp`.
+// REQUEST_FABLE <reason> on a line of its own calls request_fable the same way and answers "ASKED. <reply>" (or "Could not ask. <reply>").
+// PROPOSE_SUBTASKS <json list of items> on a line of its own calls propose_subtasks the same way and answers "PROPOSED. <reply>" (or "Could not propose. <reply>").
+import fs from 'node:fs';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+
+const argv = process.argv.slice(2);
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { prompt += c; });
+process.stdin.on('end', () => {
+  if (process.env.FAKE_CLAUDE_RECORD) fs.writeFileSync(process.env.FAKE_CLAUDE_RECORD, JSON.stringify({ argv, prompt, cwd: process.cwd(), env: process.env }));
+  const mode = process.env.FAKE_CLAUDE_MODE || 'ok';
+  const at = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? argv[i + 1] : ''; };
+  const sid = at('--session-id') || at('--resume') || 'sess';
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  const textDelta = (t) => out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: t } } });
+  const done = (result, cost = 0.0123) => { out({ type: 'result', subtype: 'success', is_error: false, result, total_cost_usd: cost, session_id: sid }); process.exit(0); };
+  if (mode === 'login') {
+    const file = process.env.FAKE_CLAUDE_COUNT; let n = 0;
+    try { n = Number(fs.readFileSync(file, 'utf8')) || 0; } catch { /* first run */ }
+    fs.writeFileSync(file, String(n + 1));
+    if (n < Number(process.env.FAKE_CLAUDE_LOGIN_FAILS)) { out({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', session_id: sid }); process.exit(1); }
+  }
+  out({ type: 'system', subtype: 'init', session_id: sid, model: 'fake-model' });
+  if (/^DRIP$/m.test(prompt)) { setInterval(() => textDelta('.'), 30); return; }
+  if (mode === 'slow') { setTimeout(() => {}, 120000); return; } // keep the process alive until it is killed
+  if (mode === 'tree') {
+    const kid = spawn('sleep', ['120'], { stdio: 'ignore' });
+    textDelta(`grandchild ${kid.pid}`);
+    setTimeout(() => {}, 120000); return;
+  }
+  const want = /^DELEGATE (.+?): (.+)$/m.exec(prompt);
+  const wait = /^WAIT_FOR (.+?) :: (.+)$/m.exec(prompt);
+  const linkLine = /^LINK (.+)$/m.exec(prompt);
+  const fableLine = /^REQUEST_FABLE (.+)$/m.exec(prompt);
+  const subLine = /^PROPOSE_SUBTASKS (.+)$/m.exec(prompt);
+  const [lKind, lRef, lLabel, lState] = linkLine ? linkLine[1].split(' :: ').map((x) => x.trim()) : [];
+  if ((want || wait || linkLine || fableLine || subLine) && !at('--mcp-config')) { textDelta('no board tools'); return done(want ? 'no delegate tool' : wait ? 'no wait_for tool' : linkLine ? 'no link tool' : fableLine ? 'no request_fable tool' : 'no propose_subtasks tool'); }
+  if (want || wait || linkLine || fableLine || subLine) {
+    const cfg = JSON.parse(fs.readFileSync(at('--mcp-config'), 'utf8')).mcpServers.board;
+    const mcp = spawn(cfg.command, cfg.args, { env: { ...process.env, ...cfg.env }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const waiting = new Map();
+    readline.createInterface({ input: mcp.stdout }).on('line', (l) => { const m = JSON.parse(l); waiting.get(m.id)?.(m); });
+    const call = (id, method, params) => new Promise((res) => { waiting.set(id, res); mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+    (async () => {
+      await call(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-claude', version: '0' } });
+      mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+      const tools = (await call(2, 'tools/list', {})).result.tools;
+      const name = want ? 'delegate' : wait ? 'wait_for' : linkLine ? 'link' : fableLine ? 'request_fable' : 'propose_subtasks';
+      const record = (o) => { if (process.env.FAKE_CLAUDE_RECORD) fs.writeFileSync(`${process.env.FAKE_CLAUDE_RECORD}.mcp`, JSON.stringify({ tools, ...o })); };
+      if (!tools.some((t) => t.name === name)) { record({ reply: '', isError: true }); mcp.stdin.end(); textDelta(`no ${name} tool`); return done(`no ${name} tool`); }
+      out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: `mcp__board__${name}` } } });
+      const args = want ? { agent: want[1], task: want[2] } : wait ? { description: wait[1], check: wait[2], every_seconds: 30 } : linkLine ? { kind: lKind, ref: lRef, label: lLabel, state: lState } : fableLine ? { reason: fableLine[1] } : { items: JSON.parse(subLine[1]) };
+      const r = await call(3, 'tools/call', { name, arguments: args });
+      const reply = r.result?.content?.[0]?.text ?? r.error?.message ?? '';
+      const isError = !!(r.result?.isError || r.error);
+      record({ reply, isError });
+      mcp.stdin.end();
+      if (want) { textDelta(`delegated to ${want[1]}: ${reply}`); return done(`Delegated to ${want[1]}. Reply: ${reply}`, 0.01); }
+      textDelta(reply);
+      if (linkLine) return done(`${isError ? 'Could not link' : 'LINKED'}. ${reply}`, 0.01);
+      if (fableLine) return done(`${isError ? 'Could not ask' : 'ASKED'}. ${reply}\n\nUPDATE:\nWaiting for Chris to approve Fable.\nNEXT STEPS:\nnone`, 0.01);
+      if (subLine) return done(`${isError ? 'Could not propose' : 'PROPOSED'}. ${reply}\n\nUPDATE:\nWaiting for Chris to approve the split.\nNEXT STEPS:\nnone`, 0.01);
+      done(`${isError ? 'Could not park' : 'PARKED: waiting'}. ${reply}\n\nUPDATE:\nWaiting for ${wait[1]}.\nNEXT STEPS:\nnone`, 0.01);
+    })();
+    return;
+  }
+  out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'Read' } } });
+  textDelta('Hello ');
+  textDelta('world');
+  const extra = /RESULT=(\S+)/.exec(prompt)?.[1] || ''; // a token in the prompt is echoed into the streamed text and the result
+  if (extra) textDelta(` ${extra}`);
+  if (mode === 'fail') { out({ type: 'result', subtype: 'error_max_budget', is_error: true, result: 'budget exceeded', session_id: sid }); process.exit(1); }
+  const last = { type: 'result', subtype: 'success', is_error: false, result: `Hello world${extra ? ` ${extra}` : ''}\n\nUPDATE:\nDid the thing.\nNEXT STEPS:\nnone`, total_cost_usd: 0.0123, session_id: sid };
+  if (mode === 'nonl') process.stdout.write(JSON.stringify(last)); // no trailing newline: the runner must flush it
+  else out(last);
+  process.exit(0);
+});

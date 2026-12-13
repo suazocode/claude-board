@@ -1,0 +1,75 @@
+{
+  "name": "claude-board",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Local ticket board that hands work to Claude agents: a Task Orchestrator team, Jira and Slack inboxes, run threads and a usage page.",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "author": "Chris Redgrave",
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "dev": "concurrently -n server,web -c blue,green \"node --no-warnings --watch server.js\" \"vite --config web/vite.config.js\"",
+    "web:build": "vite build --config web/vite.config.js",
+    "web:test": "vitest run --config web/vite.config.js",
+    "test": "node --no-warnings --test \"test/*.test.js\" && npm run web:test",
+    "electron": "npm run web:build && electron .",
+    "electron:dev": "npm run web:build && concurrently -n web,app -c green,magenta \"vite build --watch --emptyOutDir false --config web/vite.config.js\" \"electron .\"",
+    "dist": "npm run web:build && electron-builder --mac",
+    "seed": "node --no-warnings bin/seed.js",
+    "sync": "node --no-warnings bin/sync.js",
+    "import-md": "node --no-warnings bin/import-md.js"
+  },
+  "build": {
+    "appId": "com.chrisredgrave.claude-board",
+    "productName": "Claude Board",
+    "asar": false,
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**",
+      "server.js",
+      "src/**",
+      "web/dist/**",
+      "package.json"
+    ],
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "LSMinimumSystemVersion": "12.0"
+      },
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "electronDist": "node_modules/electron/dist",
+    "afterSign": "build/after-sign.cjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/react": "^16.3.3",
+    "@vitejs/plugin-react": "^6.3.0",
+    "concurrently": "^10.0.7",
+    "electron": "^45.3.0",
+    "electron-builder": "^26.18.0",
+    "jsdom": "^31.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.3.7",
+    "vitest": "^5.1.0"
+  }
+}

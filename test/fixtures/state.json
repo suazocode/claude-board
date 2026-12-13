@@ -1,0 +1,9 @@
+{
+  "channel_id": "C0TEST",
+  "last_seen_ts": "1794172560.068299",
+  "workspace_url": "https://example.slack.com",
+  "threads": {
+    "1794090500.616229": {"choices": [], "cwd": "/Users/x/Developer/git/data-domain-policy", "last_forwarded_ts": "1794175744.150429", "repo": "data-domain-policy", "session_id": "a6bd6b083419334ca", "session_name": "AC-88760 Sunday regression (retry)", "start_attempts": 2, "status": "running", "text": "Okay can u do a load + regression test for AC-88760", "watcher_post_ts": [], "worktree": true},
+    "1794172414.779099": {"choices": ["a", "b"], "cwd": "", "last_forwarded_ts": "1794172414.779099", "repo": "", "session_id": "", "session_name": "", "start_attempts": 0, "status": "awaiting_repo", "text": "*Personal*: summarise this post", "watcher_post_ts": [], "worktree": false}
+  }
+}
