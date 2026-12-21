@@ -9,16 +9,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - shell: bash
+      - run: npm install
+      - run: node node_modules/electron/install.js
+      - name: electron
+        shell: pwsh
         run: |
-          set +e
-          node --no-warnings --test --test-reporter=tap test/watch-check.test.js test/policy.test.js > all.log 2>&1
-          grep -aE -A22 "^not ok" all.log
-          cat > esc.mjs <<'JS'
-          import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
-          import { resolveInside } from './src/runner/watch-check.js';
-          const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'esc-'));
-          fs.symlinkSync('C:\\Windows', path.join(cwd, 'link'), 'junction');
-          for (const p of ['ok.txt', 'C:\\Windows\\win.ini', 'link\\win.ini', '..\\..\\..\\..\\..\\Windows\\win.ini', os.homedir(), 'D:\\x', '\\\\localhost\\c$\\Windows\\win.ini', 'c:win.ini']) console.log(p, '=>', resolveInside(p, cwd));
-          JS
-          node esc.mjs; exit 0
+          $p = Start-Process npm.cmd -ArgumentList 'run','electron' -PassThru -RedirectStandardOutput o.log -RedirectStandardError e.log
+          Start-Sleep 30
+          Get-Process electron -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle | Format-Table
+          Get-Content "$env:APPDATA\Claude Board\logs\server.log"
+          Get-Content e.log
