@@ -21,6 +21,10 @@ npm run electron:dev   # rebuilds web/dist on change; press Cmd+R in the window 
 npm run dist            # builds release/mac-arm64/Claude Board.app; drag it to /Applications
 ```
 
+### On Windows
+
+It runs from source: the same `npm install`, `node node_modules/electron/install.js` and `npm run electron` (or `npm start` for the browser version) work in PowerShell. The board finds `claude.exe` from the native installer, npm, PATH or the Claude desktop app, and `git` and `gh` from their usual folders or PATH. Not there yet: saving Slack and Jira tokens (they go in the macOS Keychain), links to Windows file paths, a packaged app (`npm run dist` is macOS only), and most of the test suite (`node --test test/windows.test.js` is the part that covers Windows).
+
 ### Installing it and sharing it
 
 `npm run dist` builds `release/mac-arm64/Claude Board.app`, ad-hoc signed (no Apple developer account) with a requirement that names the app rather than one build (`build/after-sign.cjs`), so the privacy approvals macOS asks for survive a rebuild, using the Electron already in `node_modules`, so it needs no download. Copy it to `/Applications` (`ditto "release/mac-arm64/Claude Board.app" "/Applications/Claude Board.app"`), open it, and use Keep in Dock on its icon. The icon is drawn by `node build/make-icon.mjs`.
