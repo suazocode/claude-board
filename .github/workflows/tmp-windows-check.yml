@@ -4,30 +4,21 @@ permissions: { contents: read }
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: node --no-warnings --test --test-reporter=spec test/windows.test.js
-      - run: npm install -g @anthropic-ai/claude-code
-      - name: find and start the real claude, from npm
-        shell: bash
-        run: |
-          node --no-warnings --input-type=module -e "
-          import { candidateBinaries, probeVersion, resolveBinary } from './src/runner/claude-bin.js';
-          import { findGh } from './src/runner/watch-check.js'; import { findGit } from './src/runner/runner.js';
-          const c = candidateBinaries(); console.log(c, 'version:', probeVersion(resolveBinary('')), 'gh:', findGh(), 'git:', findGit());
-          if (!probeVersion(resolveBinary(''))) process.exit(1);"
-      - run: npm ci --ignore-scripts
-      - name: run a ticket with the real claude (not signed in), and stop a run with the stand-in
-        if: always()
-        shell: bash
-        run: node --no-warnings tmp-run.mjs
-      - name: which failures are not the stand-in
-        if: always()
-        shell: bash
+      - shell: bash
         run: |
           set +e
-          node --no-warnings --test --test-reporter=tap test/policy.test.js test/watch-check.test.js test/api.test.js test/claude-bin.test.js test/mcp-config.test.js test/links-*.test.js test/usage*.test.js > all.log 2>&1
-          grep -aE -A22 "^not ok" all.log | grep -vE "duration_ms|type:|stack|node:internal" | head -230; exit 0
+          node --no-warnings --test --test-reporter=tap test/watch-check.test.js test/policy.test.js > all.log 2>&1
+          grep -aE -A22 "^not ok" all.log
+          cat > esc.mjs <<'JS'
+          import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+          import { resolveInside } from './src/runner/watch-check.js';
+          const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'esc-'));
+          fs.symlinkSync('C:\\Windows', path.join(cwd, 'link'), 'junction');
+          for (const p of ['ok.txt', 'C:\\Windows\\win.ini', 'link\\win.ini', '..\\..\\..\\..\\..\\Windows\\win.ini', os.homedir(), 'D:\\x', '\\\\localhost\\c$\\Windows\\win.ini', 'c:win.ini']) console.log(p, '=>', resolveInside(p, cwd));
+          JS
+          node esc.mjs; exit 0
