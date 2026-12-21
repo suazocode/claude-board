@@ -29,8 +29,14 @@ jobs:
           curl -sS -o /dev/null -w "page %{http_code}\n" http://127.0.0.1:3210/
           curl -sS -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:3210/api/settings/detect-claude; echo
           cat server.log
+      - name: run a ticket with the real claude (not signed in), and stop a run with the stand-in
+        if: always()
+        shell: bash
+        run: node --no-warnings tmp-run.mjs
       - name: whole server suite, for information
         if: always()
-        continue-on-error: true
         shell: bash
-        run: node --no-warnings --test --test-reporter=spec "test/*.test.js" > all.log 2>&1; grep -aE "^ℹ|^✖" all.log | sort | uniq | head -150
+        run: |
+          set +e
+          timeout 240 node --no-warnings --test --test-reporter=spec "test/*.test.js" > all.log 2>&1
+          grep -aE "^ℹ|^✖" all.log | sort | uniq -c | head -200; exit 0
