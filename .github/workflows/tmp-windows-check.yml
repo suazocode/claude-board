@@ -20,23 +20,14 @@ jobs:
           const c = candidateBinaries(); console.log(c, 'version:', probeVersion(resolveBinary('')), 'gh:', findGh(), 'git:', findGit());
           if (!probeVersion(resolveBinary(''))) process.exit(1);"
       - run: npm ci --ignore-scripts
-      - run: npm run web:build
-      - name: start the board and stop a real run
-        shell: bash
-        run: |
-          (npm start > server.log 2>&1 &) ; sleep 8
-          curl -sS http://127.0.0.1:3210/api/health; echo
-          curl -sS -o /dev/null -w "page %{http_code}\n" http://127.0.0.1:3210/
-          curl -sS -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:3210/api/settings/detect-claude; echo
-          cat server.log
       - name: run a ticket with the real claude (not signed in), and stop a run with the stand-in
         if: always()
         shell: bash
         run: node --no-warnings tmp-run.mjs
-      - name: whole server suite, for information
+      - name: which failures are not the stand-in
         if: always()
         shell: bash
         run: |
           set +e
-          timeout 240 node --no-warnings --test --test-reporter=spec "test/*.test.js" > all.log 2>&1
-          grep -aE "^ℹ|^✖" all.log | sort | uniq -c | head -200; exit 0
+          node --no-warnings --test --test-reporter=tap test/policy.test.js test/watch-check.test.js test/api.test.js test/claude-bin.test.js test/mcp-config.test.js test/links-*.test.js test/usage*.test.js > all.log 2>&1
+          grep -aE -A22 "^not ok" all.log | grep -vE "duration_ms|type:|stack|node:internal" | head -230; exit 0
