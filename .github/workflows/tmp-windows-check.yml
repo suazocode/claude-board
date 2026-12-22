@@ -9,13 +9,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm install
-      - run: node node_modules/electron/install.js
-      - name: electron
+      - name: from PowerShell 7
+        if: always()
         shell: pwsh
-        run: |
-          $p = Start-Process npm.cmd -ArgumentList 'run','electron' -PassThru -RedirectStandardOutput o.log -RedirectStandardError e.log
-          Start-Sleep 30
-          Get-Process electron -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle | Format-Table
-          Get-Content "$env:APPDATA\Claude Board\logs\server.log"
-          Get-Content e.log
+        run: node --no-warnings --test --test-reporter=spec test/secrets-windows.test.js test/windows.test.js
+      - name: from Windows PowerShell
+        if: always()
+        shell: powershell
+        run: node --no-warnings --test --test-reporter=spec test/secrets-windows.test.js
+      - name: through the real inbox and Jira classes, across a restart
+        if: always()
+        shell: pwsh
+        run: node --no-warnings tmp-sec.mjs
