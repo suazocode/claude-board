@@ -6,7 +6,8 @@ export const SOURCES = ['auto', 'claude', 'token'];
 
 // Chooses where Slack data comes from. 'token' is the original path (a Slack user token in the Keychain, which needs a Slack
 // app); 'claude' asks the Claude connection to read Slack, which needs no token; 'auto' means the token when one is set and
-// Claude otherwise. Slack is always on: there is no 'off' (the settings getter reads an old stored 'off' as 'auto').
+// Claude otherwise. The use_slack setting switches it off: neither source polls and
+// the summary is empty, with source 'off'.
 // Both sources write the same slack_inbox table, so the Home page does not care.
 export class SlackHub {
   constructor({ db, token, claude, now = () => Date.now() }) {
@@ -14,6 +15,7 @@ export class SlackHub {
   }
 
   mode() {
+    if (getSetting(this.db, 'use_slack') === '0') return 'off';
     const s = getSetting(this.db, 'slack_source');
     const m = SOURCES.includes(s) ? s : 'auto';
     return m === 'auto' ? (this.token.hasToken ? 'token' : 'claude') : m;
@@ -21,6 +23,7 @@ export class SlackHub {
 
   summary() {
     const m = this.mode();
+    if (m === 'off') return { configured: false, user: null, items: [], fetched_at: null, last_error: '', source: m };
     return { ...(m === 'token' ? this.token.summary() : this.claude.summary()), source: m };
   }
 

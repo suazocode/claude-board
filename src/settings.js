@@ -6,17 +6,28 @@ export const SETTING_DEFAULTS = {
   default_model: 'sonnet', // used when an agent and its reporting line name no model
   git_root: '',            // '' = config.gitRoot (~/Developer/git)
   watcher_sync: '0',       // '1' re-enables the Slack watcher ticket source
-  slack_source: 'auto',             // auto (token if set, else Claude) | claude | token. Slack is always on: a stored 'off' from an older version is read as 'auto'
+  use_slack: '1',          // the tools the board reads: '1' on, '0' off. Off stops the polling and hides the tool; its token and tickets stay
+  use_teams: '0',          // Teams and Gmail are read through Claude, and each check is a model call, so they start off
+  use_gmail: '0',
+  use_jira: '1',
+  use_monday: '0',
+  slack_source: 'auto',             // auto (token if set, else Claude) | claude | token. On or off is use_slack: a stored 'off' from an older version is read as 'auto'
   slack_claude_poll_min: '120',     // minutes between Claude-connection polls (15-720): each one is a model call
   slack_claude_last: '',            // when the Claude source last finished a poll; written by the app, never the UI
   slack_poll_min: '2',              // minutes between Slack inbox polls (1–30)
   slack_mention_days: '7',          // how far back channel mentions are searched (1–30)
+  comms_poll_min: '120',            // minutes between Teams and Gmail checks through Claude (15–720)
+  comms_days: '7',                  // how far back those checks look (1–30)
+  teams_last: '',                   // when each was last checked; written by the app, never the UI
+  gmail_last: '',
   slack_owner_id: '',               // Slack user id the cached inbox belongs to; written by the app, never the UI
   jira_email: '',                   // Atlassian account email for Basic auth with the Keychain token
   jira_poll_min: '5',               // minutes between Jira syncs (1–60)
   jira_team: '',                    // the Jira Team (field customfield_10001) this person works in, by name; '' = not chosen
   jira_sprints: '[]',               // JSON [{id, name}]: the sprints followed, so the board can filter by them
   jira_base_url: 'https://accelins.atlassian.net', // Jira key chips link to <this>/browse/KEY; '' = no links
+  monday_boards: '[]',              // JSON [{id, name}]: the monday.com boards whose items assigned to me are synced
+  monday_poll_min: '15',            // minutes between monday.com syncs (1–60); each is one or two calls, and a free plan allows 200 a day
   run_budget_usd: '',      // per-run cap when neither the ticket nor the agent sets one; '' = none, and none is the default
   run_publish: '1',        // '1' lets agents push branches and open PRs when the ticket calls for it; '0' tells them to stop and report. Messages are not covered: they always ask first
   run_idle_min: '20',      // a run is stopped after this many minutes with no output at all; '0' = off

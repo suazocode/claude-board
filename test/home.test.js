@@ -52,7 +52,7 @@ test('counts and what moved in the last 24 hours', () => {
   ins(db, { title: 'w', status: 'in_review' });
   const d1 = ins(db, { title: 'done now', status: 'done' });
   ins(db, { title: 'done long ago', status: 'done', updated_at: '2026-01-01 00:00:00' });
-  assert.deepEqual(homeCounts(db), { backlog: 1, in_progress: 0, in_review: 1, done_7d: 1, jira_inbox: 0 });
+  assert.deepEqual(homeCounts(db), { backlog: 1, in_progress: 0, in_review: 1, done_7d: 1, jira_inbox: 0, monday_inbox: 0 });
   run(db, "INSERT INTO ticket_events (ticket_id, kind, detail) VALUES (?, 'status', 'in_progress -> done')", d1);
   for (let i = 0; i < 12; i++) run(db, "INSERT INTO ticket_events (ticket_id, kind, detail) VALUES (?, 'run', ?)", d1, `run #${i} done ($0.07)`);
   run(db, "INSERT INTO ticket_events (ticket_id, kind, detail, created_at) VALUES (?, 'status', 'old', '2026-01-01 00:00:00')", d1);

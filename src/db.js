@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 export const STATUSES = ['backlog', 'in_progress', 'in_review', 'done'];
 export const AREAS = ['work', 'home'];
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 // An agent's proposal to split a ticket into subtasks, and what Chris did with it. One pending row per ticket.
 // items is a JSON array: { title, body, agent_id, reason, jira } and, once created, { ticket_id, jira_key, jira_error }.
@@ -73,8 +73,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   area TEXT NOT NULL DEFAULT 'work',          -- work | home
   status TEXT NOT NULL DEFAULT 'backlog',     -- backlog | in_progress | in_review | done
   priority INTEGER NOT NULL DEFAULT 2,        -- 1 high, 2 normal, 3 low
-  source TEXT NOT NULL DEFAULT 'manual',      -- manual | slack-watcher | markdown
-  source_ref TEXT NOT NULL DEFAULT '',        -- watcher: thread ts; markdown: file#line
+  source TEXT NOT NULL DEFAULT 'manual',      -- manual | slack-watcher | markdown | jira | monday
+  source_ref TEXT NOT NULL DEFAULT '',        -- watcher: thread ts; markdown: file#line; jira: key; monday: item id
   slack_thread_ts TEXT NOT NULL DEFAULT '',
   slack_link TEXT NOT NULL DEFAULT '',
   repo TEXT NOT NULL DEFAULT '',
@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   update_source TEXT NOT NULL DEFAULT '',     -- claude | you | '' (never set)
   update_at TEXT NOT NULL DEFAULT '',         -- UTC 'YYYY-MM-DD HH:MM:SS' the two fields last changed
   recap_structured INTEGER NOT NULL DEFAULT 1, -- 0 when the last Claude write used the final paragraph (no headings)
-  jira_inbox INTEGER NOT NULL DEFAULT 0,      -- slice 6: 1 = arrived from Jira, not yet placed in a column (the "From Jira" lane)
+  jira_inbox INTEGER NOT NULL DEFAULT 0,      -- slice 6: 1 = arrived from Jira or monday.com (see source), not yet placed in a column (the "From ..." lanes)
   jira_status TEXT NOT NULL DEFAULT '',       -- Jira status name as last synced; 'not found' when the key vanished
   jira_status_category TEXT NOT NULL DEFAULT '', -- new | indeterminate | done
   jira_assignee TEXT NOT NULL DEFAULT '',     -- '' = Chris (or never synced); otherwise the display name it moved to
@@ -109,6 +109,16 @@ CREATE TABLE IF NOT EXISTS tickets (
   jira_tracked INTEGER NOT NULL DEFAULT 0,    -- v9: imported by key, kept by the sync even when it is not assigned to me
   jira_team TEXT NOT NULL DEFAULT '',         -- v9: Jira Team field name
   jira_sprint TEXT NOT NULL DEFAULT '',       -- v9: current sprint name
+  monday_url TEXT NOT NULL DEFAULT '',        -- v14: the item's page on monday.com
+  monday_board TEXT NOT NULL DEFAULT '',      -- board name
+  monday_status TEXT NOT NULL DEFAULT '',     -- status label as last synced; 'not found', 'archived' or 'deleted' when the item is gone
+  monday_done INTEGER NOT NULL DEFAULT 0,     -- 1 = that status counts as done on the monday.com board
+  monday_assignee TEXT NOT NULL DEFAULT '',   -- '' = Chris; otherwise the names it moved to, or 'unassigned'
+  monday_updated TEXT NOT NULL DEFAULT '',    -- monday.com's updated time, sqlite UTC shape; drives the comment refresh
+  monday_comment TEXT NOT NULL DEFAULT '',    -- latest update as text
+  monday_comment_by TEXT NOT NULL DEFAULT '',
+  monday_comment_at TEXT NOT NULL DEFAULT '',
+  monday_synced_at TEXT NOT NULL DEFAULT '',
   archived_at TEXT NOT NULL DEFAULT '',       -- v11: UTC 'YYYY-MM-DD HH:MM:SS' it was archived from Done; '' = not archived. Cleared when the status leaves Done
   parent_id INTEGER REFERENCES tickets(id) ON DELETE SET NULL, -- v13: the ticket this is a subtask of. Depth is one: a subtask has no subtasks (enforced in src/subtasks.js)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -193,6 +203,25 @@ CREATE TABLE IF NOT EXISTS slack_inbox (
 
 CREATE TABLE IF NOT EXISTS jira_dismissed (
   key TEXT PRIMARY KEY,                       -- a Jira key Chris deleted from the board; the sync does not re-import it
+  dismissed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS comms_inbox (        -- v14: Teams and Gmail messages waiting for a reply (src/comms/inbox.js)
+  tool TEXT NOT NULL,                           -- teams | gmail
+  item_id TEXT NOT NULL,                        -- the message's id in that tool
+  place TEXT NOT NULL DEFAULT '',               -- team and channel, or the subject
+  author_name TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL DEFAULT '',
+  permalink TEXT NOT NULL DEFAULT '',
+  posted_at TEXT NOT NULL,
+  fetched_at TEXT NOT NULL,
+  answered_at TEXT,                             -- no longer listed as waiting
+  dismissed_at TEXT,                            -- Chris pressed Done on the home page
+  PRIMARY KEY (tool, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS monday_dismissed (   -- v14: the same for monday.com items
+  item_id TEXT PRIMARY KEY,
   dismissed_at TEXT NOT NULL
 );
 
@@ -295,6 +324,8 @@ export function migrate(db) {
       add('archived_at', "TEXT NOT NULL DEFAULT ''");   // v11: archived from Done; the board and Home skip it
       add('parent_id', 'INTEGER REFERENCES tickets(id) ON DELETE SET NULL'); // v13: SQLite allows a REFERENCES column here because its default is NULL
       for (const n of ['jira_status', 'jira_status_category', 'jira_assignee', 'jira_type', 'jira_updated', 'jira_comment', 'jira_comment_by', 'jira_comment_at', 'jira_synced_at']) add(n, "TEXT NOT NULL DEFAULT ''");
+      for (const n of ['monday_url', 'monday_board', 'monday_status', 'monday_assignee', 'monday_updated', 'monday_comment', 'monday_comment_by', 'monday_comment_at', 'monday_synced_at']) add(n, "TEXT NOT NULL DEFAULT ''"); // v14
+      add('monday_done', 'INTEGER NOT NULL DEFAULT 0'); // v14
     }
     db.exec(`
 CREATE TABLE IF NOT EXISTS watches (               -- v9: a check the board runs for a parked run, then resumes its session

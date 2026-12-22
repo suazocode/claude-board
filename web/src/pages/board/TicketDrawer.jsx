@@ -14,6 +14,7 @@ import MdField from './MdField.jsx';
 import Markdown from '../../components/Markdown.jsx';
 import { Pill } from '../../components/Pill.jsx';
 import JiraLink from '../../components/JiraLink.jsx';
+import MondayLink from '../../components/MondayLink.jsx';
 import { STATUS_LABEL } from '../../lib/status.js';
 import { MODELS, MODEL_LABEL } from '../../lib/models.js';
 
@@ -47,6 +48,27 @@ function JiraSection({ t }) {
           <Markdown text={t.jira_comment} className="mt-0.5" />
         </div>
       ) : <p className="mt-2 text-muted">No comments synced</p>}
+    </section>
+  );
+}
+
+function MondaySection({ t }) {
+  return (
+    <section aria-label="monday.com" className="mt-2 rounded-xl border border-line p-3 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+        <span className="font-semibold tracking-wide">monday.com</span>
+        {t.monday_board && <span>board <b className="text-ink">{t.monday_board}</b></span>}
+        <span>status <b className="text-ink">{t.monday_status || 'none'}</b></span>
+        <span>assignee <b className="text-ink">{t.monday_assignee || 'you'}</b></span>
+        {t.monday_updated && <span>updated there {ago(t.monday_updated)}</span>}
+        {t.monday_synced_at && <span>synced {ago(t.monday_synced_at)}</span>}
+      </div>
+      {t.monday_comment ? (
+        <div className="mt-2">
+          <div className="text-muted">{t.monday_comment_by} · {ago(t.monday_comment_at)}</div>
+          <p className="mt-0.5 whitespace-pre-wrap text-sm">{t.monday_comment}</p>
+        </div>
+      ) : <p className="mt-2 text-muted">No updates synced</p>}
     </section>
   );
 }
@@ -174,6 +196,7 @@ export default function TicketDrawer({ id, defaultArea, agents, initialTab = 'de
         <Pill tone="src">{t.source}</Pill>
         {t.archived && <Pill title={`archived ${t.archived_at} UTC`}>archived</Pill>}
         {t.id && t.jira_key && <JiraLink jiraKey={t.jira_key} />}
+        <MondayLink url={t.monday_url} />
         {t.parent_id && <button type="button" className="rounded-full bg-line/60 px-2 py-0.5 text-[11px] leading-4 hover:text-accent" title="Open the parent ticket" onClick={() => navigate(`#board/${t.parent_id}`)}>{`Subtask of #${t.parent_id}`}</button>}
         {t.source === 'slack-watcher' && (
           <span>
@@ -186,6 +209,7 @@ export default function TicketDrawer({ id, defaultArea, agents, initialTab = 'de
         {t.source === 'markdown' && <span>from {t.source_ref}</span>}
       </div>
       {t.id && (t.source === 'jira' || t.jira_key) && <JiraSection t={t} />}
+      {t.id && t.source === 'monday' && <MondaySection t={t} />}
 
       <Field id="f-title" label="Title"><input id="f-title" className="input" value={form.title} onChange={set('title')} /></Field>
       <MdField id="f-body" label="Body" value={form.body} onChange={set('body')} placeholder="What this ticket is about, in markdown." editing={editing.body || false} onEdit={edit('body')} minH="min-h-24" />

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { STATUS_LABEL } from '../../lib/status.js';
 import { Pill } from '../../components/Pill.jsx';
 import JiraLink from '../../components/JiraLink.jsx';
+import MondayLink from '../../components/MondayLink.jsx';
 import LinkChips from '../../components/LinkChips.jsx';
 import { plain } from '../../lib/markdown.js';
 
@@ -33,7 +34,11 @@ export default function Card({ ticket: t, onOpen, onRun, onArchive, onUnarchive,
         {t.jira_status && <Pill tone="src" title={t.jira_comment ? `${t.jira_comment_by || 'comment'}: ${comment}` : 'Jira status'}>{t.jira_status}</Pill>}
         {t.jira_sprint && <Pill tone="src" title={`Jira sprint: ${t.jira_sprint}`}>{t.jira_sprint.match(/Sprint\s*\d+\s*$/i)?.[0] || t.jira_sprint}</Pill>}
         {t.jira_assignee && <Pill tone="lock" title="assigned to someone else in Jira">{t.jira_assignee === 'unassigned' ? 'unassigned in Jira' : `assigned to ${t.jira_assignee}`}</Pill>}
-        {!!t.jira_inbox && !inLane && <span title="new from Jira, not placed yet" className="inline-flex items-center rounded-full border border-accent px-2 py-0.5 text-[11px] leading-4 text-accent">new</span>}
+        <MondayLink url={t.monday_url} />
+        {t.monday_board && <Pill tone="src" title="monday.com board">{t.monday_board}</Pill>}
+        {t.monday_status && <Pill tone="src" title={t.monday_comment ? `${t.monday_comment_by || 'update'}: ${t.monday_comment.slice(0, 200)}` : 'monday.com status'}>{t.monday_status}</Pill>}
+        {t.monday_assignee && <Pill tone="lock" title="not assigned to you in monday.com">{t.monday_assignee === 'unassigned' ? 'unassigned in monday.com' : `assigned to ${t.monday_assignee}`}</Pill>}
+        {!!t.jira_inbox && !inLane && <span title={`new from ${t.source === 'monday' ? 'monday.com' : 'Jira'}, not placed yet`} className="inline-flex items-center rounded-full border border-accent px-2 py-0.5 text-[11px] leading-4 text-accent">new</span>}
         {t.source === 'slack-watcher' && <Pill tone="src" title={`watcher status ${t.watcher_status}`}>slack:{t.watcher_status}</Pill>}
         {t.source === 'markdown' && <Pill tone="src">md</Pill>}
         {t.status_locked && <Pill tone="lock" title="sync will not move this ticket">locked</Pill>}

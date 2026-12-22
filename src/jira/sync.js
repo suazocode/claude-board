@@ -114,18 +114,20 @@ export class JiraSync {
   }
 
   #site() { return { site: getSetting(this.db, 'jira_base_url'), email: getSetting(this.db, 'jira_email') }; }
-  configured() { const { site, email } = this.#site(); return !!(site && email && this.hasToken); }
+  enabled() { return getSetting(this.db, 'use_jira') !== '0'; }
+  configured() { const { site, email } = this.#site(); return !!(this.enabled() && site && email && this.hasToken); }
   summary() {
     const { site, email } = this.#site();
-    return { configured: this.configured(), site, email, user: this.user,
+    return { enabled: this.enabled(), configured: this.configured(), site, email, user: this.user,
       last_sync: get(this.db, "SELECT value FROM settings WHERE key = 'jira_last_sync'")?.value || null,
-      last_error: this.lastError, last_result: this.lastResult, lane: get(this.db, 'SELECT COUNT(*) n FROM tickets WHERE jira_inbox = 1').n };
+      last_error: this.lastError, last_result: this.lastResult, lane: get(this.db, "SELECT COUNT(*) n FROM tickets WHERE jira_inbox = 1 AND source = 'jira'").n };
   }
   secretsInfo() { return { jira_token: { set: this.hasToken, user: this.user, checked_at: this.checkedAt } }; }
 
   // Can the board create Jira issues now? The reason is shown next to the disabled tick on the subtask card.
   writeStatus() {
     const { site, email } = this.#site();
+    if (!this.enabled()) return { ok: false, reason: 'Jira is switched off in Settings.' };
     if (!site) return { ok: false, reason: 'Set the Jira site in Settings.' };
     if (!email) return { ok: false, reason: 'Set your Jira email in Settings.' };
     if (!this.hasToken) return { ok: false, reason: 'Add a Jira API token in Settings.' };
@@ -137,7 +139,7 @@ export class JiraSync {
   async createIssue({ parentKey, summary, description }) {
     const token = await this.secrets.get(ACCOUNT).catch(() => '');
     this.hasToken = !!token;
-    if (!token || !this.configured()) throw new JiraError('set up Jira in Settings first: the site, your email and an API token');
+    if (!token || !this.configured()) throw new JiraError(this.enabled() ? 'set up Jira in Settings first: the site, your email and an API token' : 'Jira is switched off in Settings');
     const { site, email } = this.#site();
     let create;
     try { create = makeJiraCreator({ baseUrl: site, email, token, fetchImpl: this.fetchImpl }); } catch (e) { throw new JiraError(e.message); }
@@ -245,7 +247,7 @@ export class JiraSync {
   async #ready() {
     const token = await this.secrets.get(ACCOUNT).catch(() => '');
     this.hasToken = !!token;
-    if (!token || !this.configured()) throw new JiraError('set up Jira in Settings first: the site, your email and an API token');
+    if (!token || !this.configured()) throw new JiraError(this.enabled() ? 'set up Jira in Settings first: the site, your email and an API token' : 'Jira is switched off in Settings');
     const client = this.#client(token);
     if (!this.user) { this.user = await this.#whoami(client); this.checkedAt = sqlNow(this.now()); }
     return client;

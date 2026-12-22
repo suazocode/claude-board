@@ -7,7 +7,7 @@ const isEpic = (tags) => (tags || []).some((t) => String(t).toLowerCase() === 'e
 const RANK = { overdue: 0, today: 1, in_review: 2, in_progress: 3 };
 
 // Today's tasks: due today or overdue (any status but done), plus everything In progress or Waiting on Chris. Tickets
-// still in the From Jira lane are not Chris's tasks yet.
+// still in a From Jira or From monday.com lane are not Chris's tasks yet.
 // Order: overdue, due today, waiting, in progress; then priority; then most recently updated. Epics stay on the board.
 export function homeTasks(db, runner, today = localDate()) {
   const rows = all(db, `SELECT t.*, a.name AS agent_name, a.emoji AS agent_emoji,
@@ -25,11 +25,11 @@ export function homeTasks(db, runner, today = localDate()) {
     id: t.id, title: t.title, status: t.status, priority: t.priority, due_date: t.due_date, due_state: dueState(t),
     agent_name: t.agent_name || '', agent_emoji: t.agent_emoji || '',
     update_text: t.update_text, next_steps: t.next_steps, update_source: t.update_source, update_at: t.update_at, recap_structured: !!t.recap_structured,
-    jira_key: t.jira_key, running_run_id: runner.activeRunId(t.id), watching: t.watching || 0, fable_pending: t.fable_pending || 0, links: sums.get(t.id) || [], last_run_at: t.last_run_at, last_run_cost: t.last_run_cost, updated_at: t.updated_at,
+    jira_key: t.jira_key, monday_url: t.monday_url, running_run_id: runner.activeRunId(t.id), watching: t.watching || 0, fable_pending: t.fable_pending || 0, links: sums.get(t.id) || [], last_run_at: t.last_run_at, last_run_cost: t.last_run_cost, updated_at: t.updated_at,
   })).sort((a, b) => rank(a) - rank(b) || a.priority - b.priority || (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0));
 }
 
-// Lane tickets count only under jira_inbox: the board shows them in no column.
+// Lane tickets count only under jira_inbox and monday_inbox: the board shows them in no column.
 export function homeCounts(db) {
   const n = (sql) => get(db, sql).n;
   return {
@@ -37,7 +37,8 @@ export function homeCounts(db) {
     in_progress: n("SELECT COUNT(*) n FROM tickets WHERE status = 'in_progress' AND jira_inbox = 0"),
     in_review: n("SELECT COUNT(*) n FROM tickets WHERE status = 'in_review' AND jira_inbox = 0"),
     done_7d: n("SELECT COUNT(*) n FROM tickets WHERE status = 'done' AND archived_at = '' AND updated_at >= datetime('now', '-7 days')"),
-    jira_inbox: n('SELECT COUNT(*) n FROM tickets WHERE jira_inbox = 1'),
+    jira_inbox: n("SELECT COUNT(*) n FROM tickets WHERE jira_inbox = 1 AND source <> 'monday'"),
+    monday_inbox: n("SELECT COUNT(*) n FROM tickets WHERE jira_inbox = 1 AND source = 'monday'"),
   };
 }
 

@@ -8,7 +8,9 @@ import { makeSecrets } from './src/slack/secrets.js';
 import { SlackInbox } from './src/slack/inbox.js';
 import { ClaudeSlack } from './src/slack/claude-source.js';
 import { SlackHub } from './src/slack/hub.js';
+import { ClaudeInbox } from './src/comms/inbox.js';
 import { JiraSync } from './src/jira/sync.js';
+import { MondaySync } from './src/monday/sync.js';
 import { UsageScanner } from './src/usage/scanner.js';
 import { LoginMonitor } from './src/runner/login.js';
 import { seedAll, seedOrgChart, seedStarter } from './src/seed.js';
@@ -34,12 +36,14 @@ if (org) console.log(`org chart: seeded ${org} agent(s)`);
 // Runs tell Electron (when it is the parent) to show a notification; standalone they just log.
 const notify = (n) => { if (process.parentPort) process.parentPort.postMessage({ type: 'notify', ...n }); else console.log('notify:', n.title, '-', n.body); };
 const runner = new Runner({ db, cfg: config, notify });
-const secrets = makeSecrets(); // one Keychain wrapper for both tokens
+const secrets = makeSecrets(); // one Keychain wrapper for every token
 let hub = null;
 const tokenInbox = new SlackInbox({ db, secrets, enabled: () => !hub || hub.mode() === 'token' });
 const claudeSlack = new ClaudeSlack({ db, bin: () => runner.bin(), workspaceRoot: config.workspaceRoot, active: () => hub.mode() === 'claude' });
 const inbox = hub = new SlackHub({ db, token: tokenInbox, claude: claudeSlack });
+const comms = Object.fromEntries(['teams', 'gmail'].map((tool) => [tool, new ClaudeInbox({ tool, db, bin: () => runner.bin(), workspaceRoot: config.workspaceRoot })]));
 const jira = new JiraSync({ db, secrets, notify });
+const monday = new MondaySync({ db, secrets, notify });
 const usage = new UsageScanner({ db, root: config.claudeHome });
 const login = new LoginMonitor({ bin: () => runner.bin() });
 runner.on('event', (ev) => login.noteRun(ev)); // a run that fails or finishes updates the login banner at once
@@ -49,9 +53,11 @@ const subtaskQueue = new SubtaskQueue({ db, runner });
 const linkMonitor = new LinkMonitor({ db });
 // Revealing a file needs the app's main process: standalone (npm start) there is no parent and the route says so.
 const revealPath = process.parentPort ? (p) => process.parentPort.postMessage({ type: 'reveal-path', path: p }) : null;
-const api = makeApi({ db, cfg: config, runner, inbox, jira, usage, login, share, watch, links: linkMonitor, revealPath, subtaskQueue });
+const api = makeApi({ db, cfg: config, runner, inbox, comms, jira, monday, usage, login, share, watch, links: linkMonitor, revealPath, subtaskQueue });
 inbox.start(); // polls at once, then every slack_poll_min minutes; does nothing until a token is set
+for (const c of Object.values(comms)) c.start(); // Teams and Gmail through Claude, in working hours, while switched on
 jira.start(); // the same, every jira_poll_min minutes; does nothing until site, email and token are set
+monday.start(); // the same, every monday_poll_min minutes; does nothing until it is switched on, with a token and boards
 login.start(); // asks `claude auth status` now and every 5 minutes; free, no API call
 linkMonitor.start(); // PR state through gh every links_pr_poll_min minutes (0 = off); first pass 15 s after start
 watch.start(); // waiting watches survive restarts; checks resume a few seconds after start, never on top of a running session
@@ -88,6 +94,6 @@ server.listen(config.port, config.host, () => {
 });
 
 // Exit at once rather than draining: long-lived streams would otherwise keep close() from completing.
-function shutdown() { inbox.stop(); jira.stop(); usage.stop(); login.stop(); watch.stop(); linkMonitor.stop(); subtaskQueue.close(); runner.stopAll(); server.close(); try { db.close(); } catch {} process.exit(0); }
+function shutdown() { inbox.stop(); for (const c of Object.values(comms)) c.stop(); jira.stop(); monday.stop(); usage.stop(); login.stop(); watch.stop(); linkMonitor.stop(); subtaskQueue.close(); runner.stopAll(); server.close(); try { db.close(); } catch {} process.exit(0); }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

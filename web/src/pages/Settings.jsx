@@ -6,6 +6,8 @@ import { ago } from '../lib/format.js';
 import { setJiraBase } from '../lib/jira.js';
 import Field from '../components/Field.jsx';
 import SharePanel from './settings/SharePanel.jsx';
+import ToolsPanel, { isOn } from './settings/ToolsPanel.jsx';
+import MondayPanel from './settings/MondayPanel.jsx';
 import JiraTeamPanel from './settings/JiraTeamPanel.jsx';
 
 export default function Settings() {
@@ -60,7 +62,7 @@ export default function Settings() {
     if (busy) return;
     setBusy(true);
     // slack_owner_id is the app's (it changes when the token does); sending the value read at mount would be stale.
-    const { slack_owner_id: _owner, ...body } = form;
+    const { slack_owner_id: _owner, slack_claude_last: _s, teams_last: _t, gmail_last: _g, ...body } = form;
     try { const saved = await api('PATCH', '/api/settings', body); setForm(saved); setJiraBase(saved.jira_base_url); toast('Settings saved'); } catch (e) { toast(e.message); } finally { setBusy(false); }
   };
 
@@ -68,6 +70,8 @@ export default function Settings() {
   return (
     <div className="max-w-2xl">
       <h2 className="text-lg font-semibold">Settings</h2>
+      <ToolsPanel form={form} set={set} />
+      <h3 className="mt-6 text-sm font-semibold">Claude and runs</h3>
       <Field id="s-bin" label="Claude binary">
         <div className="flex gap-2">
           <input id="s-bin" className="input font-mono text-xs" value={form.claude_bin} onChange={set('claude_bin')} placeholder="Click Detect, or paste the path to the claude CLI" />
@@ -110,6 +114,7 @@ export default function Settings() {
       </div>
       <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={form.watcher_sync === '1'} onChange={set('watcher_sync')} /> Sync tickets from the Slack task watcher (off: the board is Jira-driven)</label>
       <p className="mt-1 text-xs text-muted">Changing the watcher setting takes effect at the next app start.</p>
+      {isOn(form, 'use_slack') && <>
       <h3 className="mt-6 text-sm font-semibold">Slack</h3>
       <Field id="s-slack-source" label="Where Slack comes from">
         <select id="s-slack-source" className="input" value={form.slack_source} onChange={set('slack_source')}>
@@ -139,6 +144,21 @@ export default function Settings() {
         <Field id="s-slack-poll" label="Token source polls every (minutes, 1–30)"><input id="s-slack-poll" type="number" min="1" max="30" step="1" className="input" value={form.slack_poll_min} onChange={set('slack_poll_min')} /></Field>
         <Field id="s-slack-days" label="Look back (days, 1–30)"><input id="s-slack-days" type="number" min="1" max="30" step="1" className="input" value={form.slack_mention_days} onChange={set('slack_mention_days')} /></Field>
       </div>
+      </>}
+      {(isOn(form, 'use_teams') || isOn(form, 'use_gmail')) && (
+        <section aria-label="Teams and Gmail">
+          <h3 className="mt-6 text-sm font-semibold">{[isOn(form, 'use_teams') && 'Teams', isOn(form, 'use_gmail') && 'Gmail'].filter(Boolean).join(' and ')}</h3>
+          <p className="mt-1 text-xs text-muted">Read through the connections you set up under Claude Settings &gt; Connectors, so there is no key to enter here. The board only reads, and answering happens in the tool itself.</p>
+          {isOn(form, 'use_teams') && <p className="mt-1 text-xs text-muted">Teams needs Claude's Microsoft 365 connection, which takes a work or school account and an administrator's approval. It lists mentions of you in channels that wait for a reply; chats are left out.</p>}
+          {isOn(form, 'use_gmail') && <p className="mt-1 text-xs text-muted">Gmail needs Claude's Gmail connection. It lists inbox threads where a person is waiting for your reply; newsletters and automatic mail are left out. The sender, subject and first lines are kept in this computer's board database.</p>}
+          <p className="mt-1 text-xs text-muted">Each check of each tool is a model call (the same kind as Claude's Slack check, about 30 cents of tokens). Checks run between 06:00 and 20:00, and when you press Refresh on the Home page.</p>
+          <div className="mt-2 grid grid-cols-2 gap-3">
+            <Field id="s-comms-poll" label="Check every (minutes, 15–720)"><input id="s-comms-poll" type="number" min="15" max="720" step="15" className="input" value={form.comms_poll_min ?? ''} onChange={set('comms_poll_min')} /></Field>
+            <Field id="s-comms-days" label="Look back this many days (1–30)"><input id="s-comms-days" type="number" min="1" max="30" step="1" className="input" value={form.comms_days ?? ''} onChange={set('comms_days')} /></Field>
+          </div>
+        </section>
+      )}
+      {isOn(form, 'use_jira') && <>
       <h3 className="mt-6 text-sm font-semibold">Jira</h3>
       <p className="mt-1 text-xs text-muted">An Atlassian API token for the email below. It is stored in the macOS Keychain (on Windows, in a file only your Windows account can decrypt), never in the database, and only ever sent to your Jira site.</p>
       <div className="mt-2 grid grid-cols-2 gap-3">
@@ -161,6 +181,8 @@ export default function Settings() {
         <div className="pb-1"><button type="button" className="btn" onClick={syncJira} disabled={busy}>Sync now</button></div>
       </div>
       <JiraTeamPanel form={form} setForm={setForm} />
+      </>}
+      {isOn(form, 'use_monday') && <MondayPanel form={form} setForm={setForm} set={set} secret={secret?.monday_token} reloadSecret={loadSecret} />}
       <h3 className="mt-6 text-sm font-semibold">Links</h3>
       <p className="mt-1 text-xs text-muted">Pull request links show open, draft, merged or closed, with review and check counts, read through the GitHub command line (gh). Merged and closed pull requests are read once and never again.</p>
       <div className="mt-2 grid grid-cols-2 gap-3">

@@ -20,6 +20,7 @@ import { homeTasks, homeCounts, homeMoved, homeRuns } from './home.js';
 import { archiveTicket, unarchiveTicket, archiveMany, ArchiveRefused, MAX_BULK } from './archive.js';
 import { SlackError } from './slack/client.js';
 import { JiraError } from './jira/client.js';
+import { MondayError } from './monday/client.js';
 import { usageReport, WINDOWS } from './usage/report.js';
 import { buildTeamFile, parseTeamFile, TeamFileError } from './team/file.js';
 import { previewTeam, applyTeam } from './team/import.js';
@@ -29,7 +30,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const MAX_AGENT_LINKS = 30; // links agents may record per ticket
-const PLACED = 'placed from the Jira lane';
+const placedFrom = (source) => `placed from the ${source === 'monday' ? 'monday.com' : 'Jira'} lane`;
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
@@ -78,6 +79,9 @@ function followedSprints(db) {
   try { const v = JSON.parse(getSettings(db).jira_sprints || '[]'); return Array.isArray(v) ? v.filter((s) => s && typeof s.name === 'string') : []; } catch { return []; }
 }
 
+// The tools picked in Settings > Tools.
+const toolsOn = (db) => { const s = getSettings(db); return { slack: s.use_slack === '1', teams: s.use_teams === '1', gmail: s.use_gmail === '1', jira: s.use_jira === '1', monday: s.use_monday === '1' }; };
+
 function validateAgent(body, partial = false) {
   const out = {};
   for (const f of AGENT_FIELDS) if (f in body) out[f] = body[f];
@@ -119,7 +123,7 @@ function update(db, table, id, fields) {
   run(db, `UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`, ...keys.map((k) => fields[k]), id);
 }
 
-export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = null, login = null, share = null, watch = null, links = null, revealPath = null, team = null, subtaskQueue = new SubtaskQueue({ db, runner }) }) {
+export function makeApi({ db, cfg, runner, inbox = null, comms = {}, jira = null, monday = null, usage = null, login = null, share = null, watch = null, links = null, revealPath = null, team = null, subtaskQueue = new SubtaskQueue({ db, runner }) }) {
   // Where an export is saved and how it is shown. Defaults to the Share button's Downloads folder and Finder reveal.
   const teamIo = { dir: team?.downloads ?? share?.downloads ?? path.join(os.homedir(), 'Downloads'), reveal: team?.reveal ?? share?.reveal ?? (() => {}) };
   const routes = [];
@@ -127,20 +131,38 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
 
   on('GET', '/api/health', () => ({ ok: true, db: cfg.dbPath, watcher_state: cfg.watcherState, claude_bin: getSettings(db).claude_bin }));
 
-  on('GET', '/api/home', () => ({ runs: homeRuns(db, runner), tasks: homeTasks(db, runner), slack: inbox ? inbox.summary() : { configured: false, user: null, items: [], fetched_at: null, last_error: '' }, counts: homeCounts(db), moved: homeMoved(db) }));
+  on('GET', '/api/home', () => ({ runs: homeRuns(db, runner), tasks: homeTasks(db, runner), slack: inbox ? inbox.summary() : { configured: false, user: null, items: [], fetched_at: null, last_error: '' }, counts: homeCounts(db), moved: homeMoved(db), comms: Object.values(comms).filter((c) => c.enabled()).map((c) => c.summary()), tools: toolsOn(db) }));
+  const needComms = (tool) => {
+    if (!Object.hasOwn(comms, tool)) throw new HttpError(404, 'no such tool');
+    if (!comms[tool].enabled()) throw new HttpError(400, `${comms[tool].spec.label} is switched off in Settings`);
+    return comms[tool];
+  };
+  on('POST', '/api/comms/:tool/refresh', ({ params }) => needComms(params.tool).poll());
+  on('POST', '/api/comms/:tool/:id/dismiss', ({ params }) => { if (!needComms(params.tool).dismiss(decodeURIComponent(params.id))) throw new HttpError(404, 'message not found'); return { ok: true }; });
   const needInbox = () => { if (!inbox) throw new HttpError(503, 'Slack inbox is not available on this server'); return inbox; };
   const slackErr = (e) => { if (e instanceof SlackError) throw new HttpError(400, e.message); throw e; };
   on('POST', '/api/slack/refresh', () => needInbox().poll());
   on('POST', '/api/slack/:channel/:ts/dismiss', ({ params }) => { if (!needInbox().dismiss(params.channel, params.ts)) throw new HttpError(404, 'message not found'); return { ok: true }; });
   const NO_SECRET = { set: false, user: null, checked_at: null };
   on('GET', '/api/secrets', () => {
-    if (!inbox && !jira) throw new HttpError(503, 'no secrets are managed by this server');
-    return { slack_token: NO_SECRET, jira_token: NO_SECRET, ...inbox?.secretsInfo(), ...jira?.secretsInfo() };
+    if (!inbox && !jira && !monday) throw new HttpError(503, 'no secrets are managed by this server');
+    return { slack_token: NO_SECRET, jira_token: NO_SECRET, ...inbox?.secretsInfo(), ...jira?.secretsInfo(), ...monday?.secretsInfo() };
   });
   on('PUT', '/api/secrets/slack_token', ({ body }) => needInbox().setToken(body.token).catch(slackErr));
   on('DELETE', '/api/secrets/slack_token', async () => { await needInbox().clearToken(); return { ok: true }; });
   const needJira = () => { if (!jira) throw new HttpError(503, 'Jira sync is not available on this server'); return jira; };
   const jiraErr = (e) => { if (e instanceof JiraError) throw new HttpError(400, e.message); throw e; };
+  const needMonday = () => { if (!monday) throw new HttpError(503, 'monday.com sync is not available on this server'); return monday; };
+  const mondayErr = (e) => { if (e instanceof MondayError) throw new HttpError(400, e.message); throw e; };
+  on('GET', '/api/monday', () => needMonday().summary());
+  on('GET', '/api/monday/boards', () => needMonday().boards().catch(mondayErr));
+  on('POST', '/api/monday/sync', () => needMonday().poll());
+  on('PUT', '/api/secrets/monday_token', ({ body }) => needMonday().setToken(body?.token).catch(mondayErr));
+  on('DELETE', '/api/secrets/monday_token', async () => { await needMonday().clearToken(); return { ok: true }; });
+  on('GET', '/api/monday/dismissed', () => all(db, 'SELECT item_id, dismissed_at FROM monday_dismissed ORDER BY dismissed_at DESC, item_id'));
+  on('DELETE', '/api/monday/dismissed/:id', ({ params }) => { run(db, 'DELETE FROM monday_dismissed WHERE item_id = ?', decodeURIComponent(params.id)); return { ok: true }; });
+  // Remembers something deleted from the board, so that tracker's next sync does not bring it back.
+  const dismissFromSync = (source, ref) => run(db, source === 'monday' ? 'INSERT OR REPLACE INTO monday_dismissed (item_id, dismissed_at) VALUES (?, ?)' : 'INSERT OR REPLACE INTO jira_dismissed (key, dismissed_at) VALUES (?, ?)', ref, sqlNow());
   on('GET', '/api/jira', () => needJira().summary());
   // Track a Jira key whoever it is assigned to (an epic owned by someone else); the board keeps it fresh. DELETE stops tracking:
   // a ticket that is also assigned to me just loses the flag, one that is only tracked is removed (no tombstone, so tracking it again works).
@@ -157,9 +179,9 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
   on('GET', '/api/jira/teams', async () => needJira().teams().catch(jiraErr));
   on('GET', '/api/jira/sprints', async ({ query }) => needJira().sprints(query.team_id).catch(jiraErr));
   on('POST', '/api/jira/sync', () => needJira().poll());
+  // The lane routes exist once per tracker and only ever touch that tracker's tickets.
   // Places lane tickets (all of them when no ids are given), with a 'placed' event on each. Placing never locks the status.
-  on('POST', '/api/jira/accept', ({ body }) => {
-    needJira();
+  const acceptLane = (source, body) => {
     let ids = body?.ids;
     if (ids !== undefined && ids !== null) {
       if (!Array.isArray(ids) || !ids.every((i) => Number.isInteger(i) && i > 0)) throw new HttpError(400, 'ids must be a list of ticket ids');
@@ -167,28 +189,32 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
       ids = [...new Set(ids)];
       if (!ids.length) return { accepted: 0 };
     }
-    const lane = ids ? all(db, `SELECT id FROM tickets WHERE jira_inbox = 1 AND id IN (${ids.map(() => '?').join(', ')})`, ...ids) : all(db, 'SELECT id FROM tickets WHERE jira_inbox = 1');
+    const lane = all(db, `SELECT id FROM tickets WHERE jira_inbox = 1 AND source = ?${ids ? ` AND id IN (${ids.map(() => '?').join(', ')})` : ''}`, source, ...(ids || []));
     for (const { id } of lane) {
       run(db, "UPDATE tickets SET jira_inbox = 0, updated_at = datetime('now') WHERE id = ?", id);
-      addEvent(db, id, 'sync', PLACED);
+      addEvent(db, id, 'sync', placedFrom(source));
     }
     return { accepted: lane.length };
-  });
-  // Rejects lane tickets: deletes them and remembers their keys (jira_dismissed) so the next sync does not bring them back.
-  // Only tickets still in the From Jira lane are touched, so a placed ticket cannot be removed through here. Jira itself is never changed.
-  on('POST', '/api/jira/reject', ({ body }) => {
+  };
+  on('POST', '/api/jira/accept', ({ body }) => { needJira(); return acceptLane('jira', body); });
+  on('POST', '/api/monday/accept', ({ body }) => { needMonday(); return acceptLane('monday', body); });
+  // Rejects lane tickets: deletes them and remembers them (dismissFromSync) so the next sync does not bring them back.
+  // Only tickets still in the lane are touched, so a placed ticket cannot be removed through here. The tracker itself is never changed.
+  const rejectLane = (source, body) => {
     const ids = body?.ids;
     if (!Array.isArray(ids) || !ids.length || !ids.every((i) => Number.isInteger(i) && i > 0)) throw new HttpError(400, 'ids must be a list of ticket ids');
     if (ids.length > 500) throw new HttpError(400, 'ids is limited to 500 tickets');
     const uniq = [...new Set(ids)];
-    const lane = all(db, `SELECT id, source_ref FROM tickets WHERE jira_inbox = 1 AND source = 'jira' AND id IN (${uniq.map(() => '?').join(', ')})`, ...uniq);
+    const lane = all(db, `SELECT id, source_ref FROM tickets WHERE jira_inbox = 1 AND source = ? AND id IN (${uniq.map(() => '?').join(', ')})`, source, ...uniq);
     for (const t of lane) {
       for (const rid of runner.runsOnTicket(t.id)) runner.stop(rid);
-      if (t.source_ref) run(db, 'INSERT OR REPLACE INTO jira_dismissed (key, dismissed_at) VALUES (?, ?)', t.source_ref, sqlNow());
+      if (t.source_ref) dismissFromSync(source, t.source_ref);
       run(db, 'DELETE FROM tickets WHERE id = ?', t.id);
     }
     return { rejected: lane.length };
-  });
+  };
+  on('POST', '/api/jira/reject', ({ body }) => rejectLane('jira', body));
+  on('POST', '/api/monday/reject', ({ body }) => rejectLane('monday', body));
   const needUsage = () => { if (!usage) throw new HttpError(503, 'usage scanning is not available on this server'); return usage; };
   on('GET', '/api/usage', ({ query }) => {
     const raw = query.days ?? '30';
@@ -245,12 +271,12 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
     const found = rawRows.map((r) => ({ ...r, awaiting_input: waiting.has(r.id), run_failed: failed.has(r.id), watching: watching.get(r.id) || 0, fable_pending: fable.get(r.id) || 0, subtask_counts: kids.get(r.id) || null, links: sums.get(r.id) || [] }));
     // Epics are not work to place: they go straight to the Epics lane, and only while they are Chris's. The Jira sync leaves
     // jira_assignee blank for his own issues and writes the other person's name when one is reassigned.
-    const lane = found.filter((r) => r.jira_inbox && !r.tags.some(isEpic)).sort((a, b) => b.id - a.id); // the From Jira lane, newest first
+    const lane = found.filter((r) => r.jira_inbox && !r.tags.some(isEpic)).sort((a, b) => b.id - a.id); // the From Jira and From monday.com lanes, newest first
     const rows = found.filter((r) => !r.jira_inbox);
     const epics = found.filter((r) => r.tags.some(isEpic) && (!r.jira_assignee || r.jira_tracked)); // mine, or tracked by key
     const columns = Object.fromEntries(STATUSES.map((s) => [s, []]));
     for (const r of rows) if (!r.tags.some(isEpic)) columns[r.status].push(r);
-    return { columns, epics, jira_inbox: lane, sprints: followedSprints(db), statuses: STATUSES, running: runner.runningTicketIds(), watcher: { ...watcherSummary(db), enabled: getSettings(db).watcher_sync === '1' }, jira: jira ? jira.summary() : null };
+    return { columns, epics, jira_inbox: lane.filter((r) => r.source !== 'monday'), monday_inbox: lane.filter((r) => r.source === 'monday'), sprints: followedSprints(db), statuses: STATUSES, running: runner.runningTicketIds(), watcher: { ...watcherSummary(db), enabled: getSettings(db).watcher_sync === '1' }, jira: jira ? jira.summary() : null, monday: monday ? monday.summary() : null };
   });
 
   // Typed links. A LinkError carries its own status; the store never reads the network.
@@ -338,7 +364,7 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
     // column it is (Chris chose a column other than Jira's, and the next sync must not undo it). Moving a placed
     // watcher or Jira ticket by hand locks its status for the same reason.
     if ('status' in f && before.jira_inbox) { f.jira_inbox = 0; if (f.status !== before.status && !('status_locked' in f)) f.status_locked = 1; }
-    else if ('status' in f && f.status !== before.status && ['slack-watcher', 'jira'].includes(before.source) && !('status_locked' in f)) f.status_locked = 1;
+    else if ('status' in f && f.status !== before.status && ['slack-watcher', 'jira', 'monday'].includes(before.source) && !('status_locked' in f)) f.status_locked = 1;
     const edited = ['update_text', 'next_steps'].filter((k) => k in f && f[k] !== before[k]);
     if (edited.length) { f.update_source = 'you'; f.update_at = sqlNow(); f.recap_structured = 1; } // the flag describes Claude's last write
     else { delete f.update_text; delete f.next_steps; } // unchanged text must not touch source or time
@@ -350,7 +376,7 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
     if ('status' in f && f.status === 'done' && before.status !== 'done') { cancelPendingFable(db, id, 'the ticket was moved to Done'); cancelPendingProposal(db, id, 'the ticket was moved to Done'); } // Stop does not cancel; Done does
     if ('status' in f && f.status !== before.status) addEvent(db, id, 'status', `${before.status} -> ${f.status}`);
     if ('status' in f && f.status === 'done' && before.status !== 'done' && before.parent_id != null) checkSubtasksDone(db, runner, before.parent_id); // the last subtask of a parent sends one notice
-    if (before.jira_inbox && f.jira_inbox === 0) addEvent(db, id, 'sync', PLACED); // a status drop or an explicit clear
+    if (before.jira_inbox && f.jira_inbox === 0) addEvent(db, id, 'sync', placedFrom(before.source)); // a status drop or an explicit clear
     if ('agent_id' in f && f.agent_id !== before.agent_id) {
       const a = f.agent_id ? get(db, 'SELECT name FROM agents WHERE id = ?', f.agent_id) : null;
       addEvent(db, id, 'assigned', a ? `assigned to ${a.name}` : 'unassigned');
@@ -363,7 +389,8 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
     const t = get(db, 'SELECT source, source_ref, jira_key FROM tickets WHERE id = ?', id);
     // A deleted ticket's Jira key is tombstoned so the next sync does not bring it back (DELETE /api/jira/dismissed/:key undoes it). That
     // covers a ticket imported from Jira (source_ref) and any board ticket that carries a key, such as a subtask made as a Jira sub-task.
-    for (const key of new Set([t?.source === 'jira' ? t.source_ref : '', t?.jira_key].filter(Boolean))) run(db, 'INSERT OR REPLACE INTO jira_dismissed (key, dismissed_at) VALUES (?, ?)', key, sqlNow());
+    for (const key of new Set([t?.source === 'jira' ? t.source_ref : '', t?.jira_key].filter(Boolean))) dismissFromSync('jira', key);
+    if (t?.source === 'monday' && t.source_ref) dismissFromSync('monday', t.source_ref);
     run(db, 'DELETE FROM tickets WHERE id = ?', id);
     return { ok: true };
   });
@@ -539,9 +566,9 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
     const clean = {};
     for (const [k, v] of Object.entries(body)) {
       if (!(k in SETTING_DEFAULTS)) throw new HttpError(400, `unknown setting ${k}`);
-      // Written by the Slack inbox only, so it is dropped from the body (not refused): a client saving a form it read
+      // Written by the inboxes only, so it is dropped from the body (not refused): a client saving a form it read
       // before the token changed must not fail.
-      if (k === 'slack_owner_id' || k === 'slack_claude_last') continue;
+      if (['slack_owner_id', 'slack_claude_last', 'teams_last', 'gmail_last'].includes(k)) continue;
       let s = String(v ?? '').trim();
       if (k === 'claude_bin' && s) {
         const bad = new HttpError(400, 'claude_bin must be an absolute path to an executable file');
@@ -582,6 +609,15 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
         if (!Array.isArray(l) || l.length > 20 || l.some((x) => !x || !Number.isInteger(x.id) || typeof x.name !== 'string' || !x.name.trim())) throw new HttpError(400, 'jira_sprints must be a list of up to 20 {"id": number, "name": text}');
         s = JSON.stringify(l.map((x) => ({ id: x.id, name: x.name.trim().slice(0, 120) })));
       }
+      if (['use_slack', 'use_teams', 'use_gmail', 'use_jira', 'use_monday'].includes(k) && !['0', '1'].includes(s)) throw new HttpError(400, `${k} must be 0 or 1`);
+      if (k === 'comms_poll_min' && !(/^\d+$/.test(s) && Number(s) >= 15 && Number(s) <= 720)) throw new HttpError(400, 'comms_poll_min must be 15 to 720');
+      if (k === 'comms_days' && !(/^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 30)) throw new HttpError(400, 'comms_days must be 1 to 30');
+      if (k === 'monday_poll_min' && !(/^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 60)) throw new HttpError(400, 'monday_poll_min must be 1 to 60');
+      if (k === 'monday_boards') {
+        let l; try { l = JSON.parse(s || '[]'); } catch { l = null; }
+        if (!Array.isArray(l) || l.length > 20 || l.some((x) => !x || typeof x.id !== 'string' || !/^\d+$/.test(x.id) || typeof x.name !== 'string')) throw new HttpError(400, 'monday_boards must be a list of up to 20 {"id": "number", "name": text}');
+        s = JSON.stringify(l.map((x) => ({ id: x.id, name: x.name.trim().slice(0, 120) })));
+      }
       if (k === 'jira_poll_min' && !(/^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 60)) throw new HttpError(400, 'jira_poll_min must be 1 to 60');
       if (k === 'jira_email') { s = s.toLowerCase(); if (s && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) throw new HttpError(400, 'jira_email must be an email address or blank'); }
       if (k === 'jira_base_url' && s) {
@@ -606,6 +642,9 @@ export function makeApi({ db, cfg, runner, inbox = null, jira = null, usage = nu
     catch (e) { db.exec('ROLLBACK'); throw e; }
     const now = getSettings(db);
     if (jira && (old.jira_base_url !== now.jira_base_url || old.jira_email !== now.jira_email)) jira.forget(); // the next poll asks /myself on the new site
+    // A tool just switched on, or a new choice of boards, syncs now instead of at the next poll. poll() never throws.
+    if (jira && old.use_jira !== now.use_jira && now.use_jira === '1') jira.poll();
+    if (monday && now.use_monday === '1' && (old.use_monday !== '1' || old.monday_boards !== now.monday_boards)) monday.poll();
     if ('parallel_runs' in clean) subtaskQueue.pump(); // a higher limit frees slots now: queued subtasks start without waiting for a run to end
     return now;
   });

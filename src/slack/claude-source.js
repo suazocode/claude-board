@@ -4,14 +4,9 @@
 // The rows go into the same slack_inbox table the token source uses.
 // A poll is a model call (measured: about 100 s and $0.30 of tokens for a week of messages), so it runs rarely, only in
 // working hours, and when the Refresh button asks for it.
-import fs from 'node:fs';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { all, get, run, sqlNow } from '../db.js';
 import { getSetting, setSetting } from '../settings.js';
-import { childEnv } from '../runner/claude-bin.js';
-import { killTree, treeSpawnOptions } from '../runner/platform.js';
-import { ensureScratchRepo } from '../runner/runner.js';
+import { askArgs, askClaude, inHours } from '../comms/ask.js';
 import { CHANNELS_ONLY, removeDmRows } from './dm-rows.js';
 
 const SERVER = 'mcp__claude_ai_Slack__';
@@ -32,8 +27,7 @@ export const SCHEMA = {
 };
 
 export function buildArgs() {
-  return ['-p', '--output-format', 'json', '--model', 'haiku', '--no-session-persistence', '--tools', '', '--max-budget-usd', '0.75',
-    '--allowedTools', ...READ_TOOLS, '--disallowedTools', ...WRITE_TOOLS, '--json-schema', JSON.stringify(SCHEMA)];
+  return askArgs({ allow: READ_TOOLS, deny: WRITE_TOOLS, schema: SCHEMA });
 }
 
 export function buildPrompt({ today, days }) {
@@ -71,10 +65,8 @@ export function validateResult(out) {
   return { me: { id: out.me.id, name: String(out.me.name || '').slice(0, 120) }, items, skipped, truncated: !!out.truncated };
 }
 
-export const WORK_HOURS = [6, 20]; // local hours in which the timer polls; the Refresh button works any time
-
 export class ClaudeSlack {
-  constructor({ db, bin, workspaceRoot, spawnImpl = spawn, now = () => Date.now(), minuteMs = 60000, active = () => true, timeoutMs = 4 * 60000, log = (...a) => console.error(...a) }) {
+  constructor({ db, bin, workspaceRoot, spawnImpl, now = () => Date.now(), minuteMs = 60000, active = () => true, timeoutMs = 4 * 60000, log = (...a) => console.error(...a) }) {
     this.timeoutMs = timeoutMs;
     this.db = db; this.bin = bin; this.workspaceRoot = workspaceRoot; this.spawnImpl = spawnImpl; this.now = now; this.minuteMs = minuteMs; this.active = active; this.log = log;
     this.timer = null; this.polling = null; this.lastError = ''; this.me = null; this.fetchedAt = null; this.lastCost = null; this.lastMs = null;
@@ -87,10 +79,9 @@ export class ClaudeSlack {
 
   intervalMs() { return Math.min(Math.max(Number(getSetting(this.db, 'slack_claude_poll_min')) || 120, 15), 720) * this.minuteMs; }
   #lastPolled() { const t = Date.parse(`${getSetting(this.db, 'slack_claude_last').replace(' ', 'T')}Z`); return Number.isNaN(t) ? 0 : t; }
-  #inHours() { const h = new Date(this.now()).getHours(); return h >= WORK_HOURS[0] && h < WORK_HOURS[1]; }
 
   // Due: Claude is the selected source, it is working hours, and the last poll is older than the interval.
-  due() { return this.active() && this.#inHours() && this.now() - this.#lastPolled() >= this.intervalMs(); }
+  due() { return this.active() && inHours(this.now()) && this.now() - this.#lastPolled() >= this.intervalMs(); }
 
   // Checks every few minutes whether a poll is due; one is when the last was more than the interval ago, in working hours.
   start() {
@@ -108,42 +99,13 @@ export class ClaudeSlack {
     return this.polling;
   }
 
-  async #runClaude() {
-    const bin = typeof this.bin === 'function' ? this.bin() : this.bin;
-    if (!bin || !fs.existsSync(bin)) throw new Error('the Claude program was not found: open Settings and press Detect');
-    const dir = path.join(path.resolve(this.workspaceRoot), '_slack');
-    fs.mkdirSync(dir, { recursive: true });
-    ensureScratchRepo(dir);
-    const days = Number(getSetting(this.db, 'slack_mention_days')) || 7;
-    const prompt = buildPrompt({ today: new Date(this.now()).toISOString().slice(0, 10), days });
-    return new Promise((resolve, reject) => {
-      let out = '', err = '', done = false, p;
-      const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v); };
-      const timer = setTimeout(() => { killTree(p, 'SIGKILL'); finish(reject, new Error('Claude took longer than 4 minutes to read Slack; try Refresh again later')); }, this.timeoutMs);
-      try { p = this.spawnImpl(bin, buildArgs(), { cwd: dir, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], ...treeSpawnOptions(), shell: false }); }
-      catch (e) { return finish(reject, new Error(`could not start Claude: ${e.code || e.message}`)); }
-      p.stdout.setEncoding('utf8'); p.stdout.on('data', (c) => { out = (out + c).slice(-2000000); });
-      p.stderr.setEncoding('utf8'); p.stderr.on('data', (c) => { err = (err + c).slice(-4000); });
-      p.on('error', (e) => finish(reject, new Error(`could not start Claude: ${e.code || e.message}`)));
-      p.on('close', (code) => finish(resolve, { out, err, code }));
-      p.stdin.on('error', () => {}); p.stdin.end(prompt);
-    });
-  }
-
   async #poll() {
     const started = this.now();
-    const { out, err, code } = await this.#runClaude();
-    let j;
-    try { j = JSON.parse(out); } catch { throw new Error(`Claude did not answer (exit ${code}${err ? `: ${err.trim().split('\n').pop().slice(0, 160)}` : ''})`); }
-    this.lastCost = j.total_cost_usd ?? null; this.lastMs = this.now() - started;
-    if (j.is_error) {
-      const text = String(j.result || '');
-      throw new Error(/not logged in/i.test(text) ? 'Claude is not signed in: sign in again, then press Refresh' : `Claude stopped: ${text.slice(0, 200) || 'unknown error'}`);
-    }
-    if ((j.permission_denials || []).length) throw new Error('Claude is not allowed to read Slack here: connect Slack under Claude Settings > Connectors, then press Refresh');
-    let payload = j.structured_output;
-    if (!payload) { try { payload = JSON.parse(j.result); } catch { /* validated below */ } }
-    if (!payload) throw new Error('Slack is not connected to Claude, or it answered in an unexpected form: connect Slack under Claude Settings > Connectors, then press Refresh');
+    const days = Number(getSetting(this.db, 'slack_mention_days')) || 7;
+    const { payload, cost } = await askClaude({ bin: this.bin, workspaceRoot: this.workspaceRoot, folder: '_slack', tool: 'Slack', timeoutMs: this.timeoutMs, spawnImpl: this.spawnImpl,
+      args: buildArgs(), prompt: buildPrompt({ today: new Date(this.now()).toISOString().slice(0, 10), days }) })
+      .catch((e) => { if (e.cost != null) this.lastCost = e.cost; throw e; });
+    this.lastCost = cost; this.lastMs = this.now() - started;
     const r = validateResult(payload);
     this.#store(r);
     this.me = r.me;
