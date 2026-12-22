@@ -23,7 +23,7 @@ npm run dist            # builds release/mac-arm64/Claude Board.app; drag it to 
 
 ### On Windows
 
-It runs from source: the same `npm install`, `node node_modules/electron/install.js` and `npm run electron` (or `npm start` for the browser version) work in PowerShell. The board finds `claude.exe` from the native installer, npm, PATH or the Claude desktop app, and `git` and `gh` from their usual folders or PATH. Not there yet: saving Slack and Jira tokens (they go in the macOS Keychain), links to Windows file paths, a packaged app (`npm run dist` is macOS only), and most of the test suite (`node --test test/windows.test.js` is the part that covers Windows).
+It runs from source: the same `npm install`, `node node_modules/electron/install.js` and `npm run electron` (or `npm start` for the browser version) work in PowerShell. The board finds `claude.exe` from the native installer, npm, PATH or the Claude desktop app, and `git` and `gh` from their usual folders or PATH. Slack and Jira tokens are saved in `%LOCALAPPDATA%\Claude Board\secrets`, encrypted by Windows for your account (DPAPI), where this README says Keychain. Not there yet: links to Windows file paths, a packaged app (`npm run dist` is macOS only), and most of the test suite (`node --test test/windows.test.js test/secrets-windows.test.js` is the part that covers Windows).
 
 ### Installing it and sharing it
 
@@ -316,7 +316,7 @@ src/api.js             JSON API
 src/settings.js        typed settings
 src/home.js            the /api/home queries
 src/subtasks.js        subtask proposals, creating subtasks and their Jira sub-tasks
-src/slack/            secrets (Keychain), client (slack.com only), inbox (poll loop)
+src/slack/            secrets (Keychain, or DPAPI on Windows), client (slack.com only), inbox (poll loop)
 src/jira/             adf (description to text), client (reads, plus the one create-issue call), map (status and priority), sync (applyIssues, settleMissing, JiraSync)
 src/runner/           policy, args, stream parser, prompt, claude-bin, limits, mcp-config, mcp-server, runner, sse, watch-monitor, fable (requests and decisions), subtask-queue (Run all)
 src/seed.js            seed agents, example tickets, Paperclip import
