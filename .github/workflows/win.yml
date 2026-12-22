@@ -1,0 +1,25 @@
+on: { push: { branches: [tmp-windows-check-tools] } }
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci --ignore-scripts
+      - run: node --no-warnings --test test/gmail.test.js test/monday.test.js test/comms.test.js test/slack-claude.test.js test/windows.test.js test/secrets-windows.test.js
+        continue-on-error: true
+      - run: npm run web:build
+      - shell: pwsh
+        run: |
+          $env:PORT=3999; $env:CLAUDE_BOARD_DB="$env:TEMP\b\b.db"
+          Start-Process node -ArgumentList '--no-warnings','server.js' -NoNewWindow
+          Start-Sleep 6
+          $b='http://127.0.0.1:3999/api'
+          (Invoke-RestMethod "$b/integrations") | Format-Table id,on,state,via,detail | Out-String
+          try { Invoke-RestMethod -Method Put "$b/secrets/gmail_password" -ContentType application/json -Body '{"email":"claude-board-check@example.com","password":"abcd abcd abcd abcd"}' } catch { "gmail: " + $_.ErrorDetails.Message }
+          Invoke-RestMethod -Method Patch "$b/settings" -ContentType application/json -Body '{"use_gmail":"1"}' | Select use_gmail,gmail_source,gmail_email
+          (Invoke-RestMethod -Method Post "$b/comms/gmail/refresh") | ConvertTo-Json -Compress
+          (Invoke-RestMethod "$b/integrations") | Format-Table id,on,state,via,detail | Out-String
