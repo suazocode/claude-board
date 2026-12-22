@@ -3,6 +3,7 @@ import { ago } from '../../lib/format.js';
 import { STATUS_LABEL } from '../../lib/status.js';
 import { Pill } from '../../components/Pill.jsx';
 import JiraLink from '../../components/JiraLink.jsx';
+import MondayLink from '../../components/MondayLink.jsx';
 import LinkChips from '../../components/LinkChips.jsx';
 import Markdown from '../../components/Markdown.jsx';
 import { plain } from '../../lib/markdown.js';
@@ -48,6 +49,7 @@ export default function TaskCard({ task: t, onOpen, onRun, onStop }) {
       {!t.recap_structured && <div className="mt-1 text-[11px] text-p1">recap not structured</div>}
       <div className="mt-2.5 flex items-center gap-1.5">
         {t.jira_key && <JiraLink jiraKey={t.jira_key} />}
+        <MondayLink url={t.monday_url} />
         <LinkChips links={t.links} />
         <span className="flex-1" />
         <button type="button" className={BTN} onClick={() => onOpen(t.id)}>Open</button>

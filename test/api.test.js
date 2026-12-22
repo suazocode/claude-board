@@ -285,7 +285,7 @@ test('GET /api/home returns every section', async () => {
   const { api } = testApp();
   const t = await api('POST', '/api/tickets', {}, { title: 'now', status: 'in_progress' });
   const h = await api('GET', '/api/home', {}, {});
-  assert.deepEqual(Object.keys(h).sort(), ['counts', 'moved', 'runs', 'slack', 'tasks']);
+  assert.deepEqual(Object.keys(h).sort(), ['comms', 'counts', 'moved', 'runs', 'slack', 'tasks', 'tools']);
   assert.equal(h.tasks[0].id, t.id);
   assert.equal(h.counts.in_progress, 1);
   assert.equal(h.moved[0].kind, 'created');

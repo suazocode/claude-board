@@ -6,6 +6,7 @@ import RunsStrip from './home/RunsStrip.jsx';
 import CountsRow from './home/CountsRow.jsx';
 import TaskCard from './home/TaskCard.jsx';
 import SlackList from './home/SlackList.jsx';
+import CommsList from './home/CommsList.jsx';
 import MovedList from './home/MovedList.jsx';
 
 const REFRESH_MS = 30000;
@@ -31,6 +32,12 @@ export default function Home() {
   const stopRun = (runId) => act(() => api('POST', `/api/runs/${runId}/stop`), 'Stopping');
   const dismiss = (channel, ts) => act(() => api('POST', `/api/slack/${encodeURIComponent(channel)}/${encodeURIComponent(ts)}/dismiss`));
   const refreshSlack = () => act(() => api('POST', '/api/slack/refresh'));
+  const dismissComms = (tool, id) => act(() => api('POST', `/api/comms/${tool}/${encodeURIComponent(id)}/dismiss`));
+  const [checking, setChecking] = useState({}); // tools with a check running: it takes a minute or so
+  const refreshComms = async (tool) => {
+    setChecking((c) => ({ ...c, [tool]: true }));
+    try { await act(() => api('POST', `/api/comms/${tool}/refresh`)); } finally { setChecking((c) => ({ ...c, [tool]: false })); }
+  };
   const open = (id) => navigate(`#board/${id}`);
 
   if (error && !home) return <p className="text-p1">{error}</p>;
@@ -38,7 +45,7 @@ export default function Home() {
   return (
     <div className="flex flex-col gap-4">
       <RunsStrip runs={home.runs} onOpen={(id) => navigate(`#board/${id}/thread`)} onStop={stopRun} />
-      <CountsRow counts={home.counts} />
+      <CountsRow counts={home.counts} tools={home.tools} />
       {error && <p className="text-xs text-p1">{error}</p>}
       <div className="grid grid-cols-[1.7fr_1fr] gap-4">
         <section>
@@ -47,7 +54,8 @@ export default function Home() {
           <div className="flex flex-col gap-2">{home.tasks.map((t) => <TaskCard key={t.id} task={t} onOpen={open} onRun={runTicket} onStop={stopRun} />)}</div>
         </section>
         <div className="flex flex-col gap-4">
-          <SlackList slack={home.slack} onDismiss={dismiss} onRefresh={refreshSlack} />
+          {home.tools?.slack !== false && <SlackList slack={home.slack} onDismiss={dismiss} onRefresh={refreshSlack} />}
+          {(home.comms || []).map((c) => <CommsList key={c.tool} inbox={c} onDismiss={dismissComms} onRefresh={refreshComms} busy={!!checking[c.tool]} />)}
           <MovedList moved={home.moved} onOpen={open} />
         </div>
       </div>

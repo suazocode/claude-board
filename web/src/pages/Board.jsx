@@ -47,12 +47,13 @@ export default function Board({ arg }) {
     try { const r = await api('POST', '/api/sync/watcher'); toast(r.ok ? `Watcher: ${r.created} new, ${r.updated} updated of ${r.threads} threads` : r.reason); load(); }
     catch (e) { toast(e.message); }
   };
-  const accept = async (ids) => {
-    try { const r = await api('POST', '/api/jira/accept', ids ? { ids } : {}); toast(`Accepted ${r.accepted} from Jira`); load(); }
+  // The lane buttons, for one tracker: 'jira' or 'monday'.
+  const accept = (tracker, name) => async (ids) => {
+    try { const r = await api('POST', `/api/${tracker}/accept`, ids ? { ids } : {}); toast(`Accepted ${r.accepted} from ${name}`); load(); }
     catch (e) { toast(e.message); }
   };
-  const reject = async (ids) => {
-    try { const r = await api('POST', '/api/jira/reject', { ids }); toast(r.rejected ? `Rejected ${r.rejected} from Jira. It will not come back on the next sync.` : 'Nothing to reject: it was already placed or removed'); load(); }
+  const reject = (tracker, name) => async (ids) => {
+    try { const r = await api('POST', `/api/${tracker}/reject`, { ids }); toast(r.rejected ? `Rejected ${r.rejected} from ${name}. It will not come back on the next sync.` : 'Nothing to reject: it was already placed or removed'); load(); }
     catch (e) { toast(e.message); }
   };
   const track = async (key) => {
@@ -65,6 +66,10 @@ export default function Board({ arg }) {
   };
   const syncJira = async () => {
     try { const r = await api('POST', '/api/jira/sync'); toast(r?.last_error ? `Jira: ${r.last_error}` : `Jira synced · ${r?.lane ?? 0} in the lane`); load(); }
+    catch (e) { toast(e.message); }
+  };
+  const syncMonday = async () => {
+    try { const r = await api('POST', '/api/monday/sync'); toast(r?.last_error ? `monday.com: ${r.last_error}` : `monday.com synced · ${r?.lane ?? 0} in the lane`); load(); }
     catch (e) { toast(e.message); }
   };
   const archive = async (id) => {
@@ -121,12 +126,17 @@ export default function Board({ arg }) {
         {board?.watcher?.enabled && <button type="button" className="btn" onClick={sync}>Sync watcher</button>}
         {board?.jira?.configured && <span className="text-xs text-muted">Jira sync {board.jira.last_sync ? ago(board.jira.last_sync) : 'never'}</span>}
         {board?.jira?.configured && <button type="button" className="btn" onClick={syncJira}>Sync Jira</button>}
+        {board?.monday?.configured && <span className="text-xs text-muted">monday.com sync {board.monday.last_sync ? ago(board.monday.last_sync) : 'never'}</span>}
+        {board?.monday?.configured && <button type="button" className="btn" onClick={syncMonday}>Sync monday.com</button>}
         <button type="button" className="btn-primary" onClick={() => navigate('#board/new')}>New ticket</button>
       </div>
       {error && <p className="text-p1">{error}</p>}
       {board?.jira?.last_error && <p className="text-xs text-p1">Jira sync: {board.jira.last_error}</p>}
-      {board && <EpicLane epics={board.epics || []} onOpen={open} onRun={runTicket} onTrack={track} onUntrack={untrack} running={board.running || []} />}
-      {board && <JiraLane tickets={board.jira_inbox || []} onOpen={open} onAccept={accept} onReject={reject} running={board.running || []} />}
+      {board?.monday?.last_error && <p className="text-xs text-p1">monday.com sync: {board.monday.last_error}</p>}
+      {/* Epics are a Jira thing: with Jira off the lane goes, unless it still holds some. */}
+      {board && (board.jira?.enabled !== false || board.epics?.length > 0) && <EpicLane epics={board.epics || []} onOpen={open} onRun={runTicket} onTrack={track} onUntrack={untrack} running={board.running || []} />}
+      {board && <JiraLane tickets={board.jira_inbox || []} onOpen={open} onAccept={accept('jira', 'Jira')} onReject={reject('jira', 'Jira')} running={board.running || []} />}
+      {board && <JiraLane name="monday.com" tickets={board.monday_inbox || []} onOpen={open} onAccept={accept('monday', 'monday.com')} onReject={reject('monday', 'monday.com')} running={board.running || []} />}
       {board && (
         <div className="grid flex-1 grid-cols-4 gap-3">
           {board.statuses.map((s) => <Column key={s} status={s} tickets={board.columns[s]} onDrop={move} onOpen={open} onRun={runTicket} onArchive={archive} onUnarchive={unarchive} onArchiveAll={archiveAll} running={board.running || []} />)}
