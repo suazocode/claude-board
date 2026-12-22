@@ -179,7 +179,7 @@ export class JiraSync {
     const switching = (async () => {
       if (previous) await previous.catch(() => {});
       if (inflight) await inflight; // a poll on the old token must not overwrite the new user afterwards
-      try { await this.secrets.set(ACCOUNT, t); } catch (e) { throw new Error('could not store the token in the Keychain: ' + String(e.message).split(t).join('[redacted]')); }
+      try { await this.secrets.set(ACCOUNT, t); } catch (e) { throw new Error(`could not store the token in ${this.secrets.place || 'the Keychain'}: ` + String(e.message).split(t).join('[redacted]')); }
       this.user = me; this.hasToken = true; this.checkedAt = sqlNow(this.now()); this.lastError = '';
     })();
     this.switching = switching;

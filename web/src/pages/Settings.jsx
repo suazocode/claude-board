@@ -123,7 +123,7 @@ export default function Settings() {
         <Field id="s-slack-claude-poll" label="Claude checks every (minutes, 15–720)"><input id="s-slack-claude-poll" type="number" min="15" max="720" step="15" className="input" value={form.slack_claude_poll_min} onChange={set('slack_claude_poll_min')} /></Field>
       </div>
       <h4 className="mt-4 text-sm font-medium">Slack token (optional, only if you can create a Slack app)</h4>
-      <p className="mt-1 text-xs text-muted">A user token (xoxp-…) with search:read, channels:history, groups:history and users:read. Only mentions of you in channels are shown; direct messages and group direct messages are left out. It is stored in the macOS Keychain, never in the database, and only ever sent to slack.com.</p>
+      <p className="mt-1 text-xs text-muted">A user token (xoxp-…) with search:read, channels:history, groups:history and users:read. Only mentions of you in channels are shown; direct messages and group direct messages are left out. It is stored in the macOS Keychain (on Windows, in a file only your Windows account can decrypt), never in the database, and only ever sent to slack.com.</p>
       <div className="mt-2 text-xs">
         {secret?.slack_token?.set
           ? <span>Set · signed in as @{secret.slack_token.user?.name || '?'} · checked {ago(secret.slack_token.checked_at)} <button type="button" className="ml-2 rounded-md border border-line px-2 py-0.5 text-xs text-muted hover:border-accent hover:text-accent" aria-label="Clear Slack token" onClick={clearToken} disabled={busy}>Clear</button></span>
@@ -140,7 +140,7 @@ export default function Settings() {
         <Field id="s-slack-days" label="Look back (days, 1–30)"><input id="s-slack-days" type="number" min="1" max="30" step="1" className="input" value={form.slack_mention_days} onChange={set('slack_mention_days')} /></Field>
       </div>
       <h3 className="mt-6 text-sm font-semibold">Jira</h3>
-      <p className="mt-1 text-xs text-muted">An Atlassian API token for the email below. It is stored in the macOS Keychain, never in the database, and only ever sent to your Jira site.</p>
+      <p className="mt-1 text-xs text-muted">An Atlassian API token for the email below. It is stored in the macOS Keychain (on Windows, in a file only your Windows account can decrypt), never in the database, and only ever sent to your Jira site.</p>
       <div className="mt-2 grid grid-cols-2 gap-3">
         <Field id="s-jira" label="Jira site (blank = no links)"><input id="s-jira" className="input font-mono text-xs" value={form.jira_base_url} onChange={set('jira_base_url')} placeholder="https://example.atlassian.net" /></Field>
         <Field id="s-jira-email" label="Email"><input id="s-jira-email" type="email" className="input" value={form.jira_email ?? ''} onChange={set('jira_email')} /></Field>
