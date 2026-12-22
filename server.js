@@ -9,6 +9,7 @@ import { SlackInbox } from './src/slack/inbox.js';
 import { ClaudeSlack } from './src/slack/claude-source.js';
 import { SlackHub } from './src/slack/hub.js';
 import { ClaudeInbox } from './src/comms/inbox.js';
+import { GmailHub, GmailImap } from './src/gmail/inbox.js';
 import { JiraSync } from './src/jira/sync.js';
 import { MondaySync } from './src/monday/sync.js';
 import { UsageScanner } from './src/usage/scanner.js';
@@ -41,7 +42,9 @@ let hub = null;
 const tokenInbox = new SlackInbox({ db, secrets, enabled: () => !hub || hub.mode() === 'token' });
 const claudeSlack = new ClaudeSlack({ db, bin: () => runner.bin(), workspaceRoot: config.workspaceRoot, active: () => hub.mode() === 'claude' });
 const inbox = hub = new SlackHub({ db, token: tokenInbox, claude: claudeSlack });
-const comms = Object.fromEntries(['teams', 'gmail'].map((tool) => [tool, new ClaudeInbox({ tool, db, bin: () => runner.bin(), workspaceRoot: config.workspaceRoot })]));
+const viaClaude = (tool, active) => new ClaudeInbox({ tool, db, bin: () => runner.bin(), workspaceRoot: config.workspaceRoot, active });
+const comms = { teams: viaClaude('teams') };
+comms.gmail = new GmailHub({ db, code: new GmailImap({ db, secrets, active: () => comms.gmail.enabled() && comms.gmail.mode() === 'code' }), claude: viaClaude('gmail', () => comms.gmail.mode() === 'claude') });
 const jira = new JiraSync({ db, secrets, notify });
 const monday = new MondaySync({ db, secrets, notify });
 const usage = new UsageScanner({ db, root: config.claudeHome });
@@ -55,7 +58,7 @@ const linkMonitor = new LinkMonitor({ db });
 const revealPath = process.parentPort ? (p) => process.parentPort.postMessage({ type: 'reveal-path', path: p }) : null;
 const api = makeApi({ db, cfg: config, runner, inbox, comms, jira, monday, usage, login, share, watch, links: linkMonitor, revealPath, subtaskQueue });
 inbox.start(); // polls at once, then every slack_poll_min minutes; does nothing until a token is set
-for (const c of Object.values(comms)) c.start(); // Teams and Gmail through Claude, in working hours, while switched on
+for (const c of Object.values(comms)) c.start(); // while switched on: Gmail by code every gmail_poll_min minutes; through Claude in working hours only
 jira.start(); // the same, every jira_poll_min minutes; does nothing until site, email and token are set
 monday.start(); // the same, every monday_poll_min minutes; does nothing until it is switched on, with a token and boards
 login.start(); // asks `claude auth status` now and every 5 minutes; free, no API call
