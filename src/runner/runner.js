@@ -12,6 +12,7 @@ import { getSetting } from '../settings.js';
 import { buildArgs } from './args.js';
 import { resolveCwd, checkPrompt, UUID } from './policy.js';
 import { childEnv, resolveBinary } from './claude-bin.js';
+import { killTree, treeSpawnOptions, isWin, findWinExe, winSystemDir } from './platform.js';
 import { parseLine, makeLineSplitter } from './stream.js';
 import { buildPrompt, buildChildPrompt } from './prompt.js';
 import { checkDelegation, childBudget } from './limits.js';
@@ -20,13 +21,6 @@ import { applyRecap } from './recap.js';
 import { detectLinks } from '../links/detect.js';
 
 export const MCP_SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-server.js');
-
-// Signal the child's whole process group (it is spawned detached, so it leads one); fall back to the child alone.
-export function killTree(child, signal) {
-  if (!child) return;
-  if (child.pid) { try { process.kill(-child.pid, signal); return; } catch { /* no group (fake spawn) or already gone */ } }
-  try { child.kill(signal); } catch { /* already gone */ }
-}
 
 // Claude's own wording when its login is missing or lapsed; the retry below only fires on these.
 const AUTH_FAILURE = /not logged in|please run \/login|invalid api key|oauth token (has )?(expired|revoked)|authentication_error/i;
@@ -37,12 +31,16 @@ const AUTH_RETRY_MS = [3000, 15000, 45000];
 // folder sits inside a big one (a home folder that is itself a repository, with OneDrive and Library in it) the start-up stalls
 // for minutes; measured: over 60 s inside the home repo, 7 s with a repo of its own. Best effort: no git, no repo.
 const GIT_CANDIDATES = ['/opt/homebrew/bin/git', '/usr/local/bin/git', '/Library/Developer/CommandLineTools/usr/bin/git', '/Applications/Xcode.app/Contents/Developer/usr/bin/git'];
+export function findGit({ platform = process.platform, env = process.env } = {}) {
+  if (isWin(platform)) return findWinExe('git', [['ProgramFiles', 'Git', 'cmd'], ['LOCALAPPDATA', 'Programs', 'Git', 'cmd']], env);
+  return GIT_CANDIDATES.find((g) => fs.existsSync(g)) || '';
+}
 export function ensureScratchRepo(dir) {
   try {
     if (fs.existsSync(path.join(dir, '.git'))) return true;
-    const git = GIT_CANDIDATES.find((g) => fs.existsSync(g));
+    const git = findGit();
     if (!git) return false;
-    execFileSync(git, ['init', '-q'], { cwd: dir, timeout: 10000, stdio: 'ignore', env: { PATH: '/usr/bin:/bin', HOME: os.homedir(), GIT_CONFIG_NOSYSTEM: '1' } });
+    execFileSync(git, ['init', '-q'], { cwd: dir, timeout: 10000, stdio: 'ignore', windowsHide: true, env: { PATH: isWin() ? winSystemDir() : '/usr/bin:/bin', HOME: os.homedir(), GIT_CONFIG_NOSYSTEM: '1' } });
     return true;
   } catch { return false; }
 }
@@ -239,8 +237,8 @@ export class Runner extends EventEmitter {
     const begin = () => {
       state.text = ''; state.stderr = ''; state.result = null;
       let child;
-      // detached: the child leads its own process group, so Stop and shutdown can take its tool children (builds, dbt) with it.
-      try { child = this.spawnImpl(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true }); }
+      // treeSpawnOptions: the child is started so that killTree can end it with its children, so Stop and shutdown can take its tool children (builds, dbt) with it.
+      try { child = this.spawnImpl(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], ...treeSpawnOptions() }); }
       catch (e) {
         this.finish(runId, { status: 'failed', error: e.message });
         throw e;

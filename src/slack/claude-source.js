@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { all, get, run, sqlNow } from '../db.js';
 import { getSetting, setSetting } from '../settings.js';
 import { childEnv } from '../runner/claude-bin.js';
+import { killTree, treeSpawnOptions } from '../runner/platform.js';
 import { ensureScratchRepo } from '../runner/runner.js';
 import { CHANNELS_ONLY, removeDmRows } from './dm-rows.js';
 
@@ -118,9 +119,8 @@ export class ClaudeSlack {
     return new Promise((resolve, reject) => {
       let out = '', err = '', done = false, p;
       const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v); };
-      const kill = () => { try { process.kill(-p.pid, 'SIGKILL'); } catch { try { p.kill('SIGKILL'); } catch { /* gone */ } } };
-      const timer = setTimeout(() => { kill(); finish(reject, new Error('Claude took longer than 4 minutes to read Slack; try Refresh again later')); }, this.timeoutMs);
-      try { p = this.spawnImpl(bin, buildArgs(), { cwd: dir, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], detached: true, shell: false }); }
+      const timer = setTimeout(() => { killTree(p, 'SIGKILL'); finish(reject, new Error('Claude took longer than 4 minutes to read Slack; try Refresh again later')); }, this.timeoutMs);
+      try { p = this.spawnImpl(bin, buildArgs(), { cwd: dir, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], ...treeSpawnOptions(), shell: false }); }
       catch (e) { return finish(reject, new Error(`could not start Claude: ${e.code || e.message}`)); }
       p.stdout.setEncoding('utf8'); p.stdout.on('data', (c) => { out = (out + c).slice(-2000000); });
       p.stderr.setEncoding('utf8'); p.stderr.on('data', (c) => { err = (err + c).slice(-4000); });

@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { killTree, treeSpawnOptions, isWin, envVar, findWinExe, winSystemDir } from './platform.js';
 
 export const OUTPUT_CHARS = 4000;
 export const CHECK_TIMEOUT_MS = 30000;
@@ -116,27 +117,30 @@ function alive(pid) {
 }
 
 const GH_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
-export function findGh(dirs = GH_DIRS) {
-  for (const d of dirs) { const p = path.join(d, 'gh'); try { fs.accessSync(p, fs.constants.X_OK); return p; } catch { /* next */ } }
+export function findGh({ platform = process.platform, env = process.env } = {}) {
+  if (isWin(platform)) return findWinExe('gh', [['ProgramFiles', 'GitHub CLI'], ['LOCALAPPDATA', 'Programs', 'GitHub CLI']], env);
+  for (const d of GH_DIRS) { const p = path.join(d, 'gh'); try { fs.accessSync(p, fs.constants.X_OK); return p; } catch { /* next */ } }
   return '';
 }
 
 // A tiny environment: no tokens, no PATH entries from anywhere else, nothing the board was started with.
-export function checkEnv(base = process.env) {
-  return { PATH: GH_DIRS.join(':'), HOME: base.HOME || os.homedir(), LANG: 'C', NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1' };
+// On Windows gh also needs to be told where its login (APPDATA) and the system folders are.
+const WIN_CHECK_VARS = ['APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'SystemRoot', 'TEMP'];
+export function checkEnv(base = process.env, platform = process.platform) {
+  const win = isWin(platform) ? Object.fromEntries(WIN_CHECK_VARS.map((k) => [k, envVar(base, k)]).filter(([, v]) => v)) : {};
+  return { ...win, PATH: isWin(platform) ? winSystemDir(base) : GH_DIRS.join(':'), HOME: base.HOME || os.homedir(), LANG: 'C', NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1' };
 }
 
-// Runs gh with fixed arguments in its own process group, capped output and a hard deadline: when the deadline passes the whole
-// group is killed and the promise resolves at once, whether or not the pipes have closed.
+// Runs gh with fixed arguments, capped output and a hard deadline: when the deadline passes gh and
+// anything it started are killed and the promise resolves at once, whether or not the pipes have closed.
 export function runGh(args, { timeoutMs, spawnImpl, env }) {
   return new Promise((resolve) => {
     const bin = findGh();
     if (!bin) return resolve({ code: null, output: '', error: 'gh (the GitHub command line) is not installed' });
     let out = '', finished = false, p;
     const finish = (r) => { if (finished) return; finished = true; clearTimeout(timer); resolve(r); };
-    const kill = () => { try { process.kill(-p.pid, 'SIGKILL'); } catch { try { p.kill('SIGKILL'); } catch { /* gone */ } } };
-    const timer = setTimeout(() => { kill(); finish({ code: null, output: out.trim(), error: `gh did not answer within ${Math.round(timeoutMs / 1000)} s` }); }, timeoutMs);
-    try { p = spawnImpl(bin, args, { cwd: os.tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, shell: false }); }
+    const timer = setTimeout(() => { killTree(p, 'SIGKILL'); finish({ code: null, output: out.trim(), error: `gh did not answer within ${Math.round(timeoutMs / 1000)} s` }); }, timeoutMs);
+    try { p = spawnImpl(bin, args, { cwd: os.tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], ...treeSpawnOptions(), shell: false }); }
     catch (e) { return finish({ code: null, output: '', error: `could not start gh: ${e.code || e.message}` }); }
     const add = (c) => { out = (out + c).slice(-OUTPUT_CHARS * 2); };
     p.stdout.setEncoding('utf8'); p.stdout.on('data', add);
