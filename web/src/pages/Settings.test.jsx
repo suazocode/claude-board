@@ -5,6 +5,7 @@ import { jiraUrl, setJiraBase } from '../lib/jira.js';
 
 const ok = (data) => Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
 const S = { claude_bin: '', default_model: 'sonnet', git_root: '', watcher_sync: '0', run_budget_usd: '2', run_publish: '1', slack_source: 'auto', slack_claude_poll_min: '90', run_idle_min: '20', run_timeout_min: '240', delegate_max_depth: '3', delegate_max_children: '5', delegate_chain_budget_usd: '10', slack_poll_min: '2', slack_mention_days: '7', jira_base_url: 'https://accelins.atlassian.net', jira_email: 'chris@example.com', jira_poll_min: '5' };
+const open = async (name) => fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^(Connect|Manage|Finish setup|Turn on) ${name}$`) }));
 const NOJ = { set: false, user: null, checked_at: null };
 afterEach(() => { vi.unstubAllGlobals(); setJiraBase('https://accelins.atlassian.net'); });
 
@@ -28,6 +29,7 @@ test('loads settings, detects binaries, saves a chosen one', async () => {
   expect(screen.getByLabelText(/with no output/).value).toBe('20');
   expect(screen.getByLabelText(/Hard ceiling per run/).value).toBe('240');
   fireEvent.change(screen.getByLabelText(/with no output/), { target: { value: '15' } });
+  await open('Jira');
   expect(screen.getByLabelText(/Jira site/).value).toBe('https://accelins.atlassian.net');
   fireEvent.change(screen.getByLabelText(/Jira site/), { target: { value: '' } });
   fireEvent.click(screen.getByText('Save'));
@@ -47,14 +49,15 @@ test('Slack section: shows the token state, saves a token, clears it', async () 
     return ok(S);
   }));
   render(<ToastProvider><Settings /></ToastProvider>);
-  expect((await screen.findAllByText('Not set')).length).toBe(2);
+  await open('Slack');
+  expect(await screen.findByText('Not set')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Slack user token'), { target: { value: 'xoxp-abc' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save Slack token' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save token for Slack' }));
   expect(await screen.findByText(/signed in as @chris/)).toBeTruthy();
   expect(screen.getByLabelText('Slack user token').value).toBe('');
   expect(calls.some(([u, i]) => u === '/api/secrets/slack_token' && i.method === 'PUT' && JSON.parse(i.body).token === 'xoxp-abc')).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Clear Slack token' }));
-  await waitFor(() => expect(screen.getAllByText('Not set').length).toBe(2));
+  await waitFor(() => expect(screen.getByText('Not set')).toBeTruthy());
   expect(calls.some(([u, i]) => u === '/api/secrets/slack_token' && i.method === 'DELETE')).toBe(true);
   fireEvent.change(screen.getByLabelText(/Token source polls every/), { target: { value: '5' } });
   fireEvent.click(screen.getByText('Save'));
@@ -72,9 +75,10 @@ test('Save after saving a token never sends slack_owner_id', async () => {
     return ok({ ...S, slack_owner_id: owner });
   }));
   render(<ToastProvider><Settings /></ToastProvider>);
-  expect((await screen.findAllByText('Not set')).length).toBe(2);
+  await open('Slack');
+  expect(await screen.findByText('Not set')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Slack user token'), { target: { value: 'xoxp-abc' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save Slack token' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save token for Slack' }));
   expect(await screen.findByText(/signed in as @chris/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText(/Token source polls every/), { target: { value: '5' } });
   fireEvent.click(screen.getByText('Save'));
@@ -87,7 +91,8 @@ test('Save after saving a token never sends slack_owner_id', async () => {
 test('Slack section says Checking… until the token state arrives', async () => {
   vi.stubGlobal('fetch', vi.fn((url) => (String(url) === '/api/secrets' ? new Promise(() => {}) : ok(S))));
   render(<ToastProvider><Settings /></ToastProvider>);
-  expect((await screen.findAllByText('Checking…')).length).toBe(2);
+  await open('Slack');
+  expect(await screen.findByText('Checking…')).toBeTruthy();
   expect(screen.queryByText('Not set')).toBeNull();
 });
 
@@ -105,9 +110,10 @@ test('Jira section: saves the token, shows the signed-in line, clears it, syncs,
     return ok(S);
   }));
   render(<ToastProvider><Settings /></ToastProvider>);
+  await open('Jira');
   expect((await screen.findByLabelText('Email')).value).toBe('chris@example.com');
   fireEvent.change(screen.getByLabelText('Jira API token'), { target: { value: 'tok-1' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save Jira token' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Connect Jira with this token' }));
   expect(await screen.findByText(/signed in as Chris R/)).toBeTruthy();
   expect(screen.getByLabelText('Jira API token').value).toBe('');
   expect(calls.some(([u, i]) => u === '/api/secrets/jira_token' && i.method === 'PUT' && JSON.parse(i.body).token === 'tok-1')).toBe(true);
@@ -119,12 +125,17 @@ test('Jira section: saves the token, shows the signed-in line, clears it, syncs,
   fireEvent.click(screen.getByText('Sync now'));
   expect(await screen.findByText('Jira: 2 new, 1 updated, 0 moved, 3 closed')).toBeTruthy();
   expect(calls.some(([u, i]) => u === '/api/jira/sync' && i.method === 'POST')).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'Clear Jira token' }));
-  await waitFor(() => expect(calls.some(([u, i]) => u === '/api/secrets/jira_token' && i.method === 'DELETE')).toBe(true));
+  await waitFor(() => expect(screen.getByText('Save options').disabled).toBe(false));
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'x@y.z' } });
   fireEvent.change(screen.getByLabelText(/Poll every \(minutes, 1–60\)/), { target: { value: '9' } });
   fireEvent.click(screen.getByText('Save'));
   await waitFor(() => expect(calls.some(([u, i]) => u === '/api/settings' && i.method === 'PATCH' && JSON.parse(i.body).jira_email === 'x@y.z' && JSON.parse(i.body).jira_poll_min === '9')).toBe(true));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' }).disabled).toBe(false));
+  fireEvent.click(screen.getByText('Disconnect'));
+  expect(calls.some(([, i]) => i.method === 'DELETE')).toBe(false); // asks first
+  fireEvent.click(screen.getByText('Yes, disconnect'));
+  await waitFor(() => expect(calls.some(([u, i]) => u === '/api/secrets/jira_token' && i.method === 'DELETE')).toBe(true));
+  expect(calls.some(([u, i]) => u === '/api/settings' && i.method === 'PATCH' && i.body === '{"use_jira":"0"}')).toBe(true);
 });
 
 test('Sync now toasts the error when the sync failed', async () => {
@@ -135,6 +146,7 @@ test('Sync now toasts the error when the sync failed', async () => {
     return ok(S);
   }));
   render(<ToastProvider><Settings /></ToastProvider>);
+  await open('Jira');
   fireEvent.click(await screen.findByText('Sync now'));
   expect(await screen.findByText('Jira: Jira 401')).toBeTruthy();
 });
@@ -147,14 +159,15 @@ test('Sync now says so when Jira is not set up', async () => {
     return ok(S);
   }));
   render(<ToastProvider><Settings /></ToastProvider>);
+  await open('Jira');
   fireEvent.click(await screen.findByText('Sync now'));
   expect(await screen.findByText('Jira: not set up yet (save the site and email, then a token)')).toBeTruthy();
 });
 
-test('a failed secrets fetch shows the error on both token lines', async () => {
+test('a failed secrets fetch shows the error on the token lines', async () => {
   vi.stubGlobal('fetch', vi.fn((url) => (String(url) === '/api/secrets' ? Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'keychain down' }) }) : ok(S))));
   render(<ToastProvider><Settings /></ToastProvider>);
-  expect((await screen.findAllByText('keychain down')).length).toBe(2);
+  for (const name of ['Slack', 'Jira']) { await open(name); expect(await screen.findByText('keychain down')).toBeTruthy(); }
 });
 
 test('Slack source: choosing Claude saves slack_source and the Claude check interval', async () => {
@@ -166,9 +179,11 @@ test('Slack source: choosing Claude saves slack_source and the Claude check inte
     return ok(init.method === 'PATCH' ? JSON.parse(init.body) : S);
   }));
   render(<ToastProvider><Settings /></ToastProvider>);
+  await open('Slack');
   fireEvent.change(await screen.findByLabelText('Where Slack comes from'), { target: { value: 'claude' } });
   fireEvent.change(screen.getByLabelText(/Claude checks every/), { target: { value: '120' } });
-  expect(screen.getByText(/every 120 minutes between 06:00 and 20:00/)).toBeTruthy();
+  expect(screen.getByText(/between 06:00 and 20:00/)).toBeTruthy();
+  expect(screen.queryByLabelText('Slack user token')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(calls.some(([u, m]) => u === '/api/settings' && m === 'PATCH')).toBe(true));
   const body = JSON.parse(calls.find(([u, m]) => u === '/api/settings' && m === 'PATCH')[2]);
@@ -201,6 +216,7 @@ function stubSettingsPage() {
 test('Slack source: there is no Off choice, only Automatic, Claude and token', async () => {
   stubSettingsPage();
   render(<ToastProvider><Settings /></ToastProvider>);
+  await open('Slack');
   const select = await screen.findByLabelText('Where Slack comes from');
   expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['auto', 'claude', 'token']);
   expect(screen.queryByRole('option', { name: 'Off' })).toBeNull();

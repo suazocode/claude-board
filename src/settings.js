@@ -7,8 +7,11 @@ export const SETTING_DEFAULTS = {
   git_root: '',            // '' = config.gitRoot (~/Developer/git)
   watcher_sync: '0',       // '1' re-enables the Slack watcher ticket source
   use_slack: '1',          // the tools the board reads: '1' on, '0' off. Off stops the polling and hides the tool; its token and tickets stay
-  use_teams: '0',          // Teams and Gmail are read through Claude, and each check is a model call, so they start off
+  use_teams: '0',          // Teams is read through Claude, and each check is a model call, so it starts off
   use_gmail: '0',
+  gmail_source: 'code',             // code (IMAP with a Google app password, no tokens) | claude (Claude's Gmail connection, a model call per check)
+  gmail_email: '',                  // the address that app password belongs to; written by the app, never the UI
+  gmail_poll_min: '5',              // minutes between Gmail checks by code (1–60)
   use_jira: '1',
   use_monday: '0',
   slack_source: 'auto',             // auto (token if set, else Claude) | claude | token. On or off is use_slack: a stored 'off' from an older version is read as 'auto'
@@ -16,8 +19,8 @@ export const SETTING_DEFAULTS = {
   slack_claude_last: '',            // when the Claude source last finished a poll; written by the app, never the UI
   slack_poll_min: '2',              // minutes between Slack inbox polls (1–30)
   slack_mention_days: '7',          // how far back channel mentions are searched (1–30)
-  comms_poll_min: '120',            // minutes between Teams and Gmail checks through Claude (15–720)
-  comms_days: '7',                  // how far back those checks look (1–30)
+  comms_poll_min: '120',            // minutes between Teams checks, and Gmail checks when Claude does them (15–720)
+  comms_days: '7',                  // how far back the Teams and Gmail checks look (1–30)
   teams_last: '',                   // when each was last checked; written by the app, never the UI
   gmail_last: '',
   slack_owner_id: '',               // Slack user id the cached inbox belongs to; written by the app, never the UI

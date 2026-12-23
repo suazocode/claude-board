@@ -21,6 +21,8 @@ import { archiveTicket, unarchiveTicket, archiveMany, ArchiveRefused, MAX_BULK }
 import { SlackError } from './slack/client.js';
 import { JiraError } from './jira/client.js';
 import { MondayError } from './monday/client.js';
+import { GmailError } from './gmail/imap.js';
+import { integrations } from './integrations.js';
 import { usageReport, WINDOWS } from './usage/report.js';
 import { buildTeamFile, parseTeamFile, TeamFileError } from './team/file.js';
 import { previewTeam, applyTeam } from './team/import.js';
@@ -79,7 +81,7 @@ function followedSprints(db) {
   try { const v = JSON.parse(getSettings(db).jira_sprints || '[]'); return Array.isArray(v) ? v.filter((s) => s && typeof s.name === 'string') : []; } catch { return []; }
 }
 
-// The tools picked in Settings > Tools.
+// The tools picked in Settings > Integrations.
 const toolsOn = (db) => { const s = getSettings(db); return { slack: s.use_slack === '1', teams: s.use_teams === '1', gmail: s.use_gmail === '1', jira: s.use_jira === '1', monday: s.use_monday === '1' }; };
 
 function validateAgent(body, partial = false) {
@@ -146,8 +148,12 @@ export function makeApi({ db, cfg, runner, inbox = null, comms = {}, jira = null
   const NO_SECRET = { set: false, user: null, checked_at: null };
   on('GET', '/api/secrets', () => {
     if (!inbox && !jira && !monday) throw new HttpError(503, 'no secrets are managed by this server');
-    return { slack_token: NO_SECRET, jira_token: NO_SECRET, ...inbox?.secretsInfo(), ...jira?.secretsInfo(), ...monday?.secretsInfo() };
+    return { slack_token: NO_SECRET, jira_token: NO_SECRET, ...inbox?.secretsInfo(), ...jira?.secretsInfo(), ...monday?.secretsInfo(), ...comms.gmail?.secretsInfo?.() };
   });
+  on('GET', '/api/integrations', () => integrations({ db, inbox, comms, jira, monday }));
+  const needGmail = () => { if (!comms.gmail?.setPassword) throw new HttpError(503, 'Gmail is not available on this server'); return comms.gmail; };
+  on('PUT', '/api/secrets/gmail_password', ({ body }) => needGmail().setPassword(body ?? {}).catch((e) => { if (e instanceof GmailError) throw new HttpError(400, e.message); throw e; }));
+  on('DELETE', '/api/secrets/gmail_password', async () => { await needGmail().clearPassword(); return { ok: true }; });
   on('PUT', '/api/secrets/slack_token', ({ body }) => needInbox().setToken(body.token).catch(slackErr));
   on('DELETE', '/api/secrets/slack_token', async () => { await needInbox().clearToken(); return { ok: true }; });
   const needJira = () => { if (!jira) throw new HttpError(503, 'Jira sync is not available on this server'); return jira; };
@@ -568,7 +574,7 @@ export function makeApi({ db, cfg, runner, inbox = null, comms = {}, jira = null
       if (!(k in SETTING_DEFAULTS)) throw new HttpError(400, `unknown setting ${k}`);
       // Written by the inboxes only, so it is dropped from the body (not refused): a client saving a form it read
       // before the token changed must not fail.
-      if (['slack_owner_id', 'slack_claude_last', 'teams_last', 'gmail_last'].includes(k)) continue;
+      if (['slack_owner_id', 'slack_claude_last', 'teams_last', 'gmail_last', 'gmail_email'].includes(k)) continue;
       let s = String(v ?? '').trim();
       if (k === 'claude_bin' && s) {
         const bad = new HttpError(400, 'claude_bin must be an absolute path to an executable file');
@@ -610,6 +616,8 @@ export function makeApi({ db, cfg, runner, inbox = null, comms = {}, jira = null
         s = JSON.stringify(l.map((x) => ({ id: x.id, name: x.name.trim().slice(0, 120) })));
       }
       if (['use_slack', 'use_teams', 'use_gmail', 'use_jira', 'use_monday'].includes(k) && !['0', '1'].includes(s)) throw new HttpError(400, `${k} must be 0 or 1`);
+      if (k === 'gmail_source' && !['code', 'claude'].includes(s)) throw new HttpError(400, 'gmail_source must be code or claude');
+      if (k === 'gmail_poll_min' && !(/^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 60)) throw new HttpError(400, 'gmail_poll_min must be 1 to 60');
       if (k === 'comms_poll_min' && !(/^\d+$/.test(s) && Number(s) >= 15 && Number(s) <= 720)) throw new HttpError(400, 'comms_poll_min must be 15 to 720');
       if (k === 'comms_days' && !(/^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 30)) throw new HttpError(400, 'comms_days must be 1 to 30');
       if (k === 'monday_poll_min' && !(/^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 60)) throw new HttpError(400, 'monday_poll_min must be 1 to 60');
@@ -645,6 +653,7 @@ export function makeApi({ db, cfg, runner, inbox = null, comms = {}, jira = null
     // A tool just switched on, or a new choice of boards, syncs now instead of at the next poll. poll() never throws.
     if (jira && old.use_jira !== now.use_jira && now.use_jira === '1') jira.poll();
     if (monday && now.use_monday === '1' && (old.use_monday !== '1' || old.monday_boards !== now.monday_boards)) monday.poll();
+    if (comms.gmail?.mode?.() === 'code' && now.use_gmail === '1' && (old.use_gmail !== '1' || old.gmail_source !== 'code')) comms.gmail.poll(); // free; a check through Claude waits for Refresh or the timer
     if ('parallel_runs' in clean) subtaskQueue.pump(); // a higher limit frees slots now: queued subtasks start without waiting for a run to end
     return now;
   });

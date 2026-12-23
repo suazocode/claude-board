@@ -1,6 +1,7 @@
-// Teams and Gmail on the Home page, read through the Claude connections you already have, so the board needs no key for either. Works like
+// Teams, and Gmail when gmail_source is 'claude', read for the Home page through the Claude connections you already have (code reads Gmail
+// otherwise: src/gmail/inbox.js). Works like
 // ClaudeSlack: a timer (working hours only) or the Refresh button asks Claude, read-only, what is waiting for a reply; the answer is checked
-// field by field and kept in comms_inbox. Every check is a model call, so both are off until switched on in Settings > Tools.
+// field by field and kept in comms_inbox. Every check is a model call, so both are off until connected in Settings.
 import { all, run, sqlNow } from '../db.js';
 import { getSetting, setSetting } from '../settings.js';
 import { askArgs, askClaude, inHours } from './ask.js';
@@ -70,19 +71,40 @@ export function validateResult(tool, out) {
   return { me, items, skipped, truncated: !!out.truncated };
 }
 
+export const waitingItems = (db, tool) => all(db, 'SELECT * FROM comms_inbox WHERE tool = ? AND answered_at IS NULL AND dismissed_at IS NULL ORDER BY posted_at DESC', tool);
+export const dismissItem = (db, tool, id, at) => run(db, 'UPDATE comms_inbox SET dismissed_at = ? WHERE tool = ? AND item_id = ? AND dismissed_at IS NULL', at, tool, id).changes > 0;
+
+// Stores what one check found, r = { items, skipped, truncated }, and returns the time it was stored under.
+export function saveItems(db, tool, r, { now, days }) {
+  const fetched = sqlNow(now);
+  db.exec('BEGIN');
+  try {
+    // What was waiting and is no longer listed has been answered. Not when the list was cut short or a row was unreadable: it may just be missing from it.
+    if (!r.truncated && !r.skipped) run(db, 'UPDATE comms_inbox SET answered_at = ? WHERE tool = ? AND answered_at IS NULL', fetched, tool);
+    for (const m of r.items) {
+      run(db, `INSERT INTO comms_inbox (tool, item_id, place, author_name, text, permalink, posted_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tool, item_id) DO UPDATE SET place = excluded.place, author_name = excluded.author_name, text = excluded.text, permalink = excluded.permalink, fetched_at = excluded.fetched_at, answered_at = NULL`,
+        tool, m.item_id, m.place, m.author_name, m.text, m.permalink, m.posted_at, fetched);
+    }
+    run(db, 'DELETE FROM comms_inbox WHERE tool = ? AND posted_at < ?', tool, sqlNow(now - (days + 1) * 86400000));
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return fetched;
+}
+
 export class ClaudeInbox {
-  constructor({ tool, db, bin, workspaceRoot, spawnImpl, now = () => Date.now(), minuteMs = 60000, timeoutMs }) {
-    this.tool = tool; this.spec = TOOLS[tool];
+  constructor({ tool, db, bin, workspaceRoot, spawnImpl, now = () => Date.now(), minuteMs = 60000, timeoutMs, active = () => true }) {
+    this.tool = tool; this.spec = TOOLS[tool]; this.active = active;
     this.db = db; this.bin = bin; this.workspaceRoot = workspaceRoot; this.spawnImpl = spawnImpl; this.now = now; this.minuteMs = minuteMs; this.timeoutMs = timeoutMs;
     this.timer = null; this.polling = null; this.lastError = ''; this.me = ''; this.fetchedAt = null; this.lastCost = null;
   }
 
-  enabled() { return getSetting(this.db, this.spec.setting) === '1'; }
+  enabled() { return getSetting(this.db, this.spec.setting) === '1' && this.active(); }
   summary() {
     return { tool: this.tool, label: this.spec.label, user: this.me, fetched_at: this.fetchedAt, last_error: this.lastError, cost_usd: this.lastCost,
-      items: all(this.db, 'SELECT * FROM comms_inbox WHERE tool = ? AND answered_at IS NULL AND dismissed_at IS NULL ORDER BY posted_at DESC', this.tool) };
+      items: waitingItems(this.db, this.tool) };
   }
-  dismiss(id) { return run(this.db, 'UPDATE comms_inbox SET dismissed_at = ? WHERE tool = ? AND item_id = ? AND dismissed_at IS NULL', sqlNow(this.now()), this.tool, id).changes > 0; }
+  dismiss(id) { return dismissItem(this.db, this.tool, id, sqlNow(this.now())); }
 
   #last() { return `${this.tool}_last`; }
   // The last attempt counts, not the last success: a tool that is not connected must not cost a model call every five minutes.
@@ -114,20 +136,8 @@ export class ClaudeInbox {
       args: askArgs({ allow: this.spec.allow, deny: this.spec.deny, schema: SCHEMA }), prompt: buildPrompt(this.tool, { today: new Date(this.now()).toISOString().slice(0, 10), days }) });
     this.lastCost = cost;
     const r = validateResult(this.tool, payload);
-    const fetched = sqlNow(this.now());
-    this.db.exec('BEGIN');
-    try {
-      for (const m of r.items) {
-        run(this.db, `INSERT INTO comms_inbox (tool, item_id, place, author_name, text, permalink, posted_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(tool, item_id) DO UPDATE SET place = excluded.place, author_name = excluded.author_name, text = excluded.text, permalink = excluded.permalink, fetched_at = excluded.fetched_at, answered_at = NULL`,
-          this.tool, m.item_id, m.place, m.author_name, m.text, m.permalink, m.posted_at, fetched);
-      }
-      // What Claude no longer lists has been answered. Not when the list was cut short or a row was unreadable: it may just be missing from it.
-      if (!r.truncated && !r.skipped) run(this.db, 'UPDATE comms_inbox SET answered_at = ? WHERE tool = ? AND answered_at IS NULL AND fetched_at <> ?', fetched, this.tool, fetched);
-      run(this.db, 'DELETE FROM comms_inbox WHERE tool = ? AND posted_at < ?', this.tool, sqlNow(this.now() - (days + 1) * 86400000));
-      this.db.exec('COMMIT');
-    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
-    this.me = r.me; this.fetchedAt = fetched;
+    this.fetchedAt = saveItems(this.db, this.tool, r, { now: this.now(), days });
+    this.me = r.me;
     this.lastError = r.skipped ? `${r.skipped} item${r.skipped === 1 ? '' : 's'} skipped: Claude returned something that was not a ${this.spec.label} message` : '';
   }
 }

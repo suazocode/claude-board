@@ -1,6 +1,6 @@
 const TILES = [['backlog', 'Backlog'], ['in_progress', 'In progress'], ['in_review', 'In review'], ['done_7d', 'Done this week']];
 
-// The tracker tiles follow Settings > Tools; one that is switched off still shows while tickets from it wait in its lane.
+// The tracker tiles follow Settings > Integrations; one that is switched off still shows while tickets from it wait in its lane.
 export default function CountsRow({ counts, tools }) {
   const tiles = [...TILES,
     ...(tools?.jira !== false || counts.jira_inbox > 0 ? [['jira_inbox', 'New from Jira']] : []),
